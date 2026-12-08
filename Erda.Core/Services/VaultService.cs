@@ -105,6 +105,29 @@ public sealed class VaultService
     }
 
     /// <summary>
+    /// Creates a note at the vault-relative path only if nothing is there yet, and returns false if the
+    /// path is taken. Unlike an <see cref="Exists"/>-then-<see cref="WriteNote"/> pair this is atomic
+    /// (<see cref="FileMode.CreateNew"/>), so two concurrent writers picking the same name can never
+    /// clobber each other — the loser just gets <c>false</c> and tries the next name. Path-safe.
+    /// </summary>
+    public bool TryCreateNote(string path, string content)
+    {
+        var full = ResolveInside(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        try
+        {
+            using var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            writer.Write(content);
+            return true;
+        }
+        catch (IOException) when (File.Exists(full))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Renames or moves a note and rewrites every <c>[[wikilink]]</c> (and <c>![[embed]]</c>) in the
     /// vault that points to it, keeping any <c>#heading</c>, <c>|alias</c> and <c>.md</c> suffix.
     /// A link written as a bare name (<c>[[Note]]</c>) counts as pointing here only when no other

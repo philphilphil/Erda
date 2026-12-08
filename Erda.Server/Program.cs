@@ -5,6 +5,7 @@ using Erda.Core.Data;
 using Erda.Core.Services;
 using Erda.Server.Api;
 using Erda.Server.Hosting;
+using Erda.Server.Mcp;
 using Erda.Server.Upload;
 using Erda.Server.WhatsApp;
 using Microsoft.Agents.AI.Hosting;
@@ -104,6 +105,11 @@ builder.Services.AddErdaAgents();
 builder.Services.Configure<PanelOptions>(builder.Configuration.GetSection(PanelOptions.SectionName));
 builder.Services.AddPanelApi();
 
+// --- Remote MCP endpoint (/mcp, Claude connector behind Cloudflare Access) ---
+// Registers the MCP server + tools and a dedicated JWT scheme for the Cf-Access-Jwt-Assertion header;
+// the panel cookie stays the default scheme. Mapped below only when Mcp:Enabled.
+builder.Services.AddMcpEndpoint();
+
 // --- Agent ----------------------------------------------------------------
 // Erda is the single orchestrator agent (Erda__ChatModel on the LiteLLM endpoint). The agent's name
 // MUST equal the registration key; it's resolved by keyed DI (ErdaAgentResponder, WebChatService).
@@ -142,6 +148,9 @@ app.MapWhatsAppChannel();
 
 // HTTP audio upload (iOS Shortcut → same voice-memo pipeline; only mapped when Upload:Enabled).
 app.MapUploadEndpoint();
+
+// Remote MCP endpoint for the Claude connector (only mapped when Mcp:Enabled; Access JWT required).
+app.MapMcpEndpoint();
 
 app.Run();
 

@@ -1,3 +1,4 @@
+using Erda.Agents.Mcp;
 using Erda.Agents.Services;
 using Erda.Agents.Tools;
 using Erda.Agents.WebChat;
@@ -49,6 +50,9 @@ public static class ServiceCollectionExtensions
 
         // Web-chat channel: own session + streaming, isolated from the WhatsApp conversation.
         services.AddSingleton<IWebChat, WebChatService>();
+
+        // MCP ask_erda: one agent turn per call on a fresh session, with the 80 s WhatsApp handoff.
+        services.AddSingleton<AskErdaService>();
 
         return services;
     }

@@ -14,7 +14,8 @@ public class ConfigPanelServiceTests
     private static ConfigPanelService New(
         ErdaOptions? erda = null,
         WhatsAppOptions? whatsApp = null,
-        SeqOptions? seq = null) =>
+        SeqOptions? seq = null,
+        McpOptions? mcp = null) =>
         new(
             Options.Create(erda ?? new ErdaOptions { VaultPath = "/vault", DbPath = "/data/erda.db" }),
             Options.Create(whatsApp ?? new WhatsAppOptions()),
@@ -23,7 +24,8 @@ public class ConfigPanelServiceTests
             Options.Create(new ReminderOptions()),
             Options.Create(new ObservabilityOptions()),
             Options.Create(new UploadOptions()),
-            Options.Create(new AppleBridgeOptions()));
+            Options.Create(new AppleBridgeOptions()),
+            Options.Create(mcp ?? new McpOptions()));
 
     [Fact]
     public void GetItems_projects_effective_option_values()
@@ -52,6 +54,21 @@ public class ConfigPanelServiceTests
 
         Assert.Equal("(not set)", items.Single(i => i.Label == "Server URL").Value);
         Assert.Equal("(not set)", items.Single(i => i.Label == "API key").Value);
+    }
+
+    [Fact]
+    public void GetItems_shows_the_mcp_endpoint_settings()
+    {
+        var items = New(mcp: new McpOptions
+        {
+            Enabled = true,
+            AccessTeamDomain = "https://myteam.cloudflareaccess.com",
+            AccessAud = "aud-tag-123",
+        }).GetItems().Where(i => i.Group == "MCP endpoint").ToList();
+
+        Assert.Equal("True", items.Single(i => i.Label == "Enabled").Value);
+        Assert.Equal("https://myteam.cloudflareaccess.com", items.Single(i => i.Label == "Access team domain").Value);
+        Assert.Equal("aud-tag-123", items.Single(i => i.Label == "Access audience (AUD)").Value);
     }
 
     [Fact]

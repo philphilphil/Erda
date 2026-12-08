@@ -54,6 +54,11 @@ public static class ServiceCollectionExtensions
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<UploadOptions>, UploadOptionsValidator>();
 
+        services.AddOptions<McpOptions>()
+            .Bind(configuration.GetSection(McpOptions.SectionName))
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<McpOptions>, McpOptionsValidator>();
+
         services.AddOptions<ErrorWatchOptions>()
             .Bind(configuration.GetSection(ErrorWatchOptions.SectionName))
             .ValidateOnStart();
@@ -118,6 +123,9 @@ public static class ServiceCollectionExtensions
         // worker handles it exactly like a shared Apple Voice Memo. Requires WhatsApp enabled (the
         // reply goes back over the bridge); enforced where POST /upload is mapped.
         services.AddSingleton<UploadIntake>();
+
+        // --- Inbox writer (MCP send_to_inbox: a new note in 1 Inbox/, no LLM) ---
+        services.AddSingleton<InboxWriter>();
 
         // --- Error-watch scheduler (Seq -> reasoner -> WhatsApp) ---
         services.AddSingleton<ISeqClient, SeqClient>();

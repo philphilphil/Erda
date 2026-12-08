@@ -247,7 +247,17 @@ public sealed class FakeActivityRecorder : IActivityRecorder
 {
     public List<(string Kind, string Summary, object? Detail)> Records { get; } = [];
 
-    public void Record(string kind, string summary, object? detail = null) => Records.Add((kind, summary, detail));
+    // Locked: AskErdaService records from a detached background task while a test polls Records.
+    public void Record(string kind, string summary, object? detail = null)
+    {
+        lock (Records) Records.Add((kind, summary, detail));
+    }
+
+    /// <summary>A copy of <see cref="Records"/> taken under the lock, safe to read while recording continues.</summary>
+    public List<(string Kind, string Summary, object? Detail)> Snapshot()
+    {
+        lock (Records) return [.. Records];
+    }
 
     public IReadOnlyList<ActivityEntry> Recent(int max = 100) => [];
 

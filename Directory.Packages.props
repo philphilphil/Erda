@@ -25,6 +25,13 @@
     <PackageVersion Include="Microsoft.Extensions.Options.DataAnnotations" Version="11.0.0" />
     <PackageVersion Include="Cronos" Version="0.13.0" />
     <PackageVersion Include="Seq.Api" Version="2026.2.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Label="MCP server (remote connector endpoint)">
+    <!-- Official C# MCP SDK. Depends on Microsoft.Extensions.AI.Abstractions >= 10.11, satisfied by the
+         MEAI 11.0.1 pinned above. -->
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
   </ItemGroup>
 
   <ItemGroup Label="Logging + tracing">
@@ -39,6 +46,8 @@
   <ItemGroup Label="Tests">
     <!-- xunit.v3 runs on Microsoft.Testing.Platform (global.json "test.runner"); no VSTest adapter. -->
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <!-- In-memory TestServer for the /mcp endpoint auth tests (no socket bind). -->
+    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" />
   </ItemGroup>
 
 </Project>

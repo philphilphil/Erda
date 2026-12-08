@@ -54,6 +54,23 @@ public sealed class UploadOptionsValidator : IValidateOptions<UploadOptions>
     }
 }
 
+/// <summary>Requires the Cloudflare Access team domain + audience tag whenever the MCP endpoint is enabled.
+/// The team domain must be an absolute <c>https</c> URL: it is the JWT issuer and the JWKS origin, so a
+/// bare host name (<c>myteam.cloudflareaccess.com</c>) would otherwise boot fine and then 401 every call.</summary>
+public sealed class McpOptionsValidator : IValidateOptions<McpOptions>
+{
+    public ValidateOptionsResult Validate(string? name, McpOptions o)
+    {
+        if (!o.Enabled) return ValidateOptionsResult.Success;
+        return RequiredWhenEnabled.Check(McpOptions.SectionName,
+            (nameof(o.AccessTeamDomain), IsHttpsUrl(o.AccessTeamDomain)),
+            (nameof(o.AccessAud), RequiredWhenEnabled.Str(o.AccessAud)));
+    }
+
+    private static bool IsHttpsUrl(string? v) =>
+        Uri.TryCreate(v?.Trim(), UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
+}
+
 /// <summary>Requires the poll interval / level / cap whenever the error-watch scheduler is enabled.</summary>
 public sealed class ErrorWatchOptionsValidator : IValidateOptions<ErrorWatchOptions>
 {

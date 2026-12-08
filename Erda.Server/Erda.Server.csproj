@@ -20,6 +20,11 @@
     <PackageReference Include="Serilog.AspNetCore" />
     <PackageReference Include="Serilog.Sinks.Console" />
     <PackageReference Include="Serilog.Sinks.Seq" />
+
+    <!-- Remote MCP endpoint (/mcp) for the Claude connector, behind Cloudflare Access: the official
+         MCP SDK + JWT bearer validation of the Cf-Access-Jwt-Assertion header. -->
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
   </ItemGroup>
 
   <!-- EF Core tools need Design on the startup project (it is the dotnet-ef startup project). -->

@@ -211,4 +211,32 @@ public class VaultServiceTests
         var (vault, _) = Make();
         Assert.Throws<FileNotFoundException>(() => vault.ReplaceInNote("missing.md", "a", "b"));
     }
+
+    // ---- TryCreateNote ----
+
+    [Fact]
+    public void TryCreateNote_creates_a_new_note_and_its_folder()
+    {
+        var (vault, _) = Make();
+
+        Assert.True(vault.TryCreateNote("1 Inbox/new.md", "hello"));
+        Assert.Equal("hello", vault.ReadNote("1 Inbox/new.md"));
+    }
+
+    [Fact]
+    public void TryCreateNote_never_overwrites_an_existing_note()
+    {
+        var (vault, _) = Make();
+        vault.WriteNote("n.md", "ORIGINAL");
+
+        Assert.False(vault.TryCreateNote("n.md", "CLOBBER"));
+        Assert.Equal("ORIGINAL", vault.ReadNote("n.md"));
+    }
+
+    [Fact]
+    public void TryCreateNote_rejects_a_path_escaping_the_root()
+    {
+        var (vault, _) = Make();
+        Assert.Throws<InvalidOperationException>(() => vault.TryCreateNote("../evil.md", "x"));
+    }
 }

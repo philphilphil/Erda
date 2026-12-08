@@ -131,6 +131,45 @@ public class ConfigValidationTests
     }
 
     [Fact]
+    public void Mcp_disabled_needs_nothing()
+    {
+        var result = new McpOptionsValidator().Validate(null, new McpOptions { Enabled = false });
+        Assert.True(result.Succeeded);
+    }
+
+    [Fact]
+    public void Mcp_enabled_lists_every_missing_key()
+    {
+        var result = new McpOptionsValidator().Validate(null, new McpOptions { Enabled = true });
+        Assert.True(result.Failed);
+        Assert.Contains("Mcp__AccessTeamDomain", result.FailureMessage);
+        Assert.Contains("Mcp__AccessAud", result.FailureMessage);
+    }
+
+    [Theory]
+    [InlineData("myteam.cloudflareaccess.com")]          // no scheme: would boot, then 401 every call
+    [InlineData("http://myteam.cloudflareaccess.com")]   // the JWKS is only ever fetched over https
+    [InlineData("not a url")]
+    public void Mcp_enabled_rejects_a_team_domain_that_is_not_an_https_url(string domain)
+    {
+        var result = new McpOptionsValidator().Validate(null,
+            new McpOptions { Enabled = true, AccessTeamDomain = domain, AccessAud = "aud" });
+        Assert.True(result.Failed);
+        Assert.Contains("Mcp__AccessTeamDomain", result.FailureMessage);
+        Assert.DoesNotContain("Mcp__AccessAud", result.FailureMessage);
+    }
+
+    [Theory]
+    [InlineData("https://myteam.cloudflareaccess.com")]
+    [InlineData("https://myteam.cloudflareaccess.com/")]
+    public void Mcp_enabled_and_complete_passes(string domain)
+    {
+        var result = new McpOptionsValidator().Validate(null,
+            new McpOptions { Enabled = true, AccessTeamDomain = domain, AccessAud = "aud-tag" });
+        Assert.True(result.Succeeded);
+    }
+
+    [Fact]
     public void Erda_options_require_models_and_chat_settings()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
