@@ -9,6 +9,7 @@ using Erda.Server.Mcp;
 using Erda.Server.Upload;
 using Erda.Server.WhatsApp;
 using Microsoft.Agents.AI.Hosting;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using OpenTelemetry;
@@ -36,6 +37,9 @@ builder.Host.UseSerilog((context, configuration) =>
     configuration
         .MinimumLevel.Information()
         .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+        // "No XML encryptor configured", logged whenever a data-protection key is created. Accepted: the
+        // keys sit unencrypted in the same private volume as the database (see AddDataProtection below).
+        .MinimumLevel.Override("Microsoft.AspNetCore.DataProtection.KeyManagement.XmlKeyManager", Serilog.Events.LogEventLevel.Error)
         // EF Core logs every executed SQL statement at Information under this category — far too
         // noisy for the console and Seq. Keep its warnings/errors, drop the per-command spam.
         .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Warning)
@@ -62,7 +66,14 @@ var dbPath = builder.Configuration[$"{ErdaOptions.SectionName}:{nameof(ErdaOptio
 if (string.IsNullOrWhiteSpace(dbPath))
     throw new InvalidOperationException(
         "Erda__DbPath is required — set it in .env (e.g. Erda__DbPath=/data/erda/erda.db).");
-Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dbPath))!);
+var dataDir = Path.GetDirectoryName(Path.GetFullPath(dbPath))!;
+Directory.CreateDirectory(dataDir);
+
+// Data-protection keys encrypt the panel's login cookie. Kept beside the DB (durable volume) because
+// the default location is inside the container, where every redeploy would discard them and log Phil out.
+builder.Services.AddDataProtection()
+    .SetApplicationName("Erda")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(dataDir, "dataprotection-keys")));
 
 // --- OpenTelemetry tracing -------------------------------------------------
 // MAF emits spans per turn: agent run -> model call (token usage) -> each tool/function call.

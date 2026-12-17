@@ -70,7 +70,6 @@ services:
       - .env
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_URLS: http://0.0.0.0:5167
     volumes:
       - vault:/vault
       - erda-data:/data/erda

@@ -52,6 +52,9 @@ COPY --from=build /app/publish ./
 COPY --from=web /web/dist ./wwwroot
 
 # The control panel (Vue SPA + JSON API) is served here; docker-compose publishes it to the LAN.
+# Replaces the base image's ASPNETCORE_HTTP_PORTS=8080; setting ASPNETCORE_URLS instead logs an
+# "Overriding HTTP_PORTS" warning on every start.
+ENV ASPNETCORE_HTTP_PORTS=5167
 EXPOSE 5167
 
 ENTRYPOINT ["dotnet", "Erda.Server.dll"]
