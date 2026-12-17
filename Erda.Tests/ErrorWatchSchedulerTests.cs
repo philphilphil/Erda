@@ -2,6 +2,7 @@ using Erda.Core.Configuration;
 using Erda.Core.Scheduling;
 using Erda.Core.Services;
 using Erda.Core.Services.Seq;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -185,5 +186,55 @@ public class ErrorWatchSchedulerTests
         Assert.Equal(2, sender.Sent.Count);
         Assert.Contains(sender.Sent, m => m.Text.Contains("Konzerthaus"));
         Assert.Contains(sender.Sent, m => m.Text.Contains("Philharmonie"));
+    }
+
+    [Fact]
+    public async Task Poll_failures_log_as_error_only_after_several_in_a_row()
+    {
+        // Two failures, a success (resets the count), then failures from there on.
+        var seq = new FlakySeqClient(call => call != 3);
+        var logger = new LevelLogger();
+        using var scheduler = new ErrorWatchScheduler(
+            Options.Create(new ErrorWatchOptions { Enabled = true, PollInterval = TimeSpan.FromMilliseconds(5), MinLevel = "Warning" }),
+            Options.Create(new SeqOptions { ServerUrl = "http://seq" }),
+            Options.Create(new WhatsAppOptions { OwnerNumber = "+49 151 2345 6789" }),
+            seq, new FakeAnalyzer(), new FakeWhatsAppSender(), TempStore(), new FakeActivityRecorder(), new FakeClock(), logger);
+
+        await scheduler.StartAsync(default);
+        await logger.FirstError.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await scheduler.StopAsync(default);
+
+        Assert.Equal(
+            [LogLevel.Information, LogLevel.Information, LogLevel.Information, LogLevel.Information, LogLevel.Error],
+            logger.FailureLevels.Take(5));
+    }
+
+    private sealed class FlakySeqClient(Func<int, bool> fails) : ISeqClient
+    {
+        private int _calls;
+
+        public Task<IReadOnlyList<SeqError>> QueryErrorsAsync(
+            string filter, DateTimeOffset? fromUtc, int count, CancellationToken cancellationToken = default) =>
+            fails(++_calls)
+                ? Task.FromException<IReadOnlyList<SeqError>>(new HttpRequestException("Network is unreachable"))
+                : Task.FromResult<IReadOnlyList<SeqError>>([]);
+    }
+
+    /// <summary>Records the level of every log call that carries an exception.</summary>
+    private sealed class LevelLogger : ILogger<ErrorWatchScheduler>
+    {
+        public List<LogLevel> FailureLevels { get; } = [];
+        public TaskCompletionSource FirstError { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (exception is null) return;
+            FailureLevels.Add(logLevel);
+            if (logLevel == LogLevel.Error) FirstError.TrySetResult();
+        }
     }
 }

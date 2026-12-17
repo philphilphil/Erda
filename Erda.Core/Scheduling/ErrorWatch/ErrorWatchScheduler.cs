@@ -25,6 +25,9 @@ public sealed class ErrorWatchScheduler(
 {
     private const int QueryCount = 200;
 
+    /// <summary>Consecutive failed polls before the failure is logged as an error (and so alerts).</summary>
+    public const int FailuresBeforeError = 3;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var opts = errorWatchOptions.Value;
@@ -53,12 +56,14 @@ public sealed class ErrorWatchScheduler(
 
         logger.LogInformation("Error-watch scheduler started: every {Interval}, level >= {Level}.", opts.PollInterval, opts.MinLevel);
 
+        var consecutiveFailures = 0;
         using var timer = new PeriodicTimer(opts.PollInterval);
         do
         {
             try
             {
                 await PollOnceAsync(opts, store, state, ownerJid, stoppingToken);
+                consecutiveFailures = 0;
             }
             catch (OperationCanceledException)
             {
@@ -66,7 +71,11 @@ public sealed class ErrorWatchScheduler(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error-watch poll failed; will retry next interval.");
+                // Our own log lands in the Seq we watch, so a brief network blip would alert on itself.
+                // Information, not Warning: MinLevel may be set to Warning.
+                consecutiveFailures++;
+                var level = consecutiveFailures >= FailuresBeforeError ? LogLevel.Error : LogLevel.Information;
+                logger.Log(level, ex, "Error-watch poll failed ({Failures} in a row); will retry next interval.", consecutiveFailures);
             }
         }
         while (await SafeWaitAsync(timer, stoppingToken));
