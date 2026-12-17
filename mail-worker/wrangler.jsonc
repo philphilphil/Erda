@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "erda-mail",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // No public HTTP surface: the Worker has no fetch handler, and neither the
+  // workers.dev route nor per-version preview URLs are published.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // The email routing rule that sends mail to this Worker is deliberately NOT
+  // configured here: a deploy must never switch mail on by itself. It is the
+  // last, manual go-live step (see README).
+
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+
+  "vars": {
+    "ERDA_INBOUND_URL": "https://erda.phib.io/email/inbound"
+  },
+
+  // Set with `wrangler secret put <NAME>`; never committed.
+  "secrets": {
+    "required": ["INBOUND_SECRET", "ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET"]
+  },
+
+  "durable_objects": {
+    "bindings": [{ "name": "PENDING_MAIL", "class_name": "PendingMail" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PendingMail"] }]
+}
