@@ -65,6 +65,7 @@ public static class PanelApi
         data.MapPromptEndpoints();
         data.MapActivityEndpoints();
         data.MapVoiceMemoEndpoints();
+        data.MapMailPanelEndpoints();
         data.MapConfigEndpoints();
         data.MapSystemScheduleEndpoints();
         data.MapStatusEndpoints();

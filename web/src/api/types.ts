@@ -92,6 +92,110 @@ export interface VoiceMemoDto {
   hasAudio: boolean
 }
 
+// Mailbox (read-only). Header-derived strings are sender-controlled: render as plain text only.
+export type MailDirection = 'inbound' | 'outbound'
+// Received: pending → processing → done | skipped | failed. Sent: sending → sent | failed | unknown.
+export type MailStatus =
+  | 'pending'
+  | 'processing'
+  | 'done'
+  | 'skipped'
+  | 'failed'
+  | 'sending'
+  | 'sent'
+  | 'unknown'
+export type MailTrust = 'owner' | 'third-party'
+
+export interface MailListItemDto {
+  id: number
+  direction: MailDirection
+  status: MailStatus
+  // null on sent mail, where it means nothing
+  trust: MailTrust | null
+  // claims to be the owner but failed the check
+  unverifiedOwner: boolean
+  automated: boolean
+  from: string | null
+  to: string | null
+  subject: string | null
+  createdAtUtc: string
+  sentAtUtc: string | null
+  attachmentCount: number
+  hasSummary: boolean
+  error: string | null
+}
+
+export interface MailListResponse {
+  // Mail:Enabled; stored mail stays readable when off
+  enabled: boolean
+  items: MailListItemDto[]
+  nextBeforeId: number | null
+}
+
+export interface MailAttachmentDto {
+  index: number
+  fileName: string
+  contentType: string
+  bytes: number
+}
+
+export interface MailDetailDto {
+  id: number
+  direction: MailDirection
+  status: MailStatus
+  trust: MailTrust | null
+  unverifiedOwner: boolean
+  automated: boolean
+  from: string | null
+  replyTo: string | null
+  to: string | null
+  subject: string | null
+  envelopeFrom: string | null
+  envelopeTo: string | null
+  // the sender's own Date header: claimed, display only
+  dateHeader: string | null
+  createdAtUtc: string
+  completedAtUtc: string | null
+  sentAtUtc: string | null
+  textBody: string | null
+  summary: string | null
+  attachments: MailAttachmentDto[]
+  hasRaw: boolean
+  rawBytes: number
+  error: string | null
+}
+
+export type MailDraftStatus =
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'discarded'
+  | 'expired'
+  | 'cancelled'
+  | 'failed'
+  | 'unknown'
+
+// Deliberately no code: drafts are released only on WhatsApp.
+export interface MailDraftDto {
+  id: number
+  status: MailDraftStatus
+  recipients: string[]
+  subject: string
+  body: string
+  replyToMailId: number | null
+  createdAtUtc: string
+  expiresAtUtc: string
+  decidedAtUtc: string | null
+  sentMailId: number | null
+  error: string | null
+}
+
+export interface MailDraftListResponse {
+  enabled: boolean
+  items: MailDraftDto[]
+  nextBeforeId: number | null
+}
+
 // Agent status
 export interface StatusResponse {
   online: boolean
