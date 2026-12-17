@@ -46,6 +46,10 @@ const PATHS: Record<string, string[]> = {
   workflow: ['M4 5h6v5H4z', 'M14 14h6v5h-6z', 'M9 7.5h4a2 2 0 0 1 2 2V14'],
   arrowright: ['M5 12h14', 'M13 6l6 6-6 6'],
   more: ['circle::5,12,1.5', 'circle::12,12,1.5', 'circle::19,12,1.5'],
+  mail: ['M3 6h18v12H3z', 'M3 7l9 6 9-6'],
+  paperclip: ['M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15 7'],
+  download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
+  arrowleft: ['M19 12H5', 'M11 6l-6 6 6 6'],
 }
 
 interface CircleSpec {

@@ -82,6 +82,10 @@ async function handleLogout() {
         <Icon name="activity" />
         <span class="label">Activity</span>
       </RouterLink>
+      <RouterLink to="/mail" class="nav-item" active-class="active">
+        <Icon name="mail" />
+        <span class="label">Mailbox</span>
+      </RouterLink>
       <RouterLink to="/voice-memos" class="nav-item" active-class="active">
         <Icon name="mic" />
         <span class="label">Voice memos</span>

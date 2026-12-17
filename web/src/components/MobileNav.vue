@@ -28,6 +28,7 @@ const { state, logout } = useAuth()
 
 // Routes that don't get a primary tab live behind the More sheet.
 const overflow = [
+  { to: '/mail', icon: 'mail', label: 'Mailbox' },
   { to: '/voice-memos', icon: 'mic', label: 'Voice memos' },
   { to: '/workflows', icon: 'workflow', label: 'Workflows' },
   { to: '/config', icon: 'sliders', label: 'Config' },

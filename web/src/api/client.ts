@@ -13,6 +13,11 @@ import type {
   VoicePromptResponse,
   SaveVoicePromptBody,
   VoiceMemoDto,
+  MailDirection,
+  MailListResponse,
+  MailDetailDto,
+  MailDraftDto,
+  MailDraftListResponse,
   StatusResponse,
   SystemSchedulesResponse,
   WorkflowsResponse,
@@ -198,6 +203,44 @@ export function deleteVoiceMemo(id: number): Promise<void> {
 // Direct URL for the <audio> element; the browser sends the auth cookie automatically.
 export function voiceMemoAudioUrl(id: number): string {
   return `/api/voice-memos/${id}/audio`
+}
+
+// ── Mailbox (read-only) ───────────────────────────────────────────────────────
+// GET only: the panel can read mail and drafts but never send, approve or delete anything.
+
+function pageQuery(params: Record<string, string | number | null | undefined>): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== null && v !== undefined && v !== '') q.set(k, String(v))
+  }
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+export function getMail(direction: MailDirection, before?: number | null, limit = 50): Promise<MailListResponse> {
+  return get<MailListResponse>(`/api/mail${pageQuery({ direction, before, limit })}`)
+}
+
+export function getMailDetail(id: number): Promise<MailDetailDto> {
+  return get<MailDetailDto>(`/api/mail/${id}`)
+}
+
+export function getMailDrafts(before?: number | null, limit = 50): Promise<MailDraftListResponse> {
+  return get<MailDraftListResponse>(`/api/mail/drafts${pageQuery({ before, limit })}`)
+}
+
+export function getMailDraft(id: number): Promise<MailDraftDto> {
+  return get<MailDraftDto>(`/api/mail/drafts/${id}`)
+}
+
+// Direct download URLs. The server always answers with Content-Disposition: attachment and
+// application/octet-stream, so a hostile HTML/SVG attachment is saved, never rendered.
+export function mailAttachmentUrl(id: number, index: number): string {
+  return `/api/mail/${id}/attachments/${index}`
+}
+
+export function mailRawUrl(id: number): string {
+  return `/api/mail/${id}/raw`
 }
 
 // ── Status ────────────────────────────────────────────────────────────────────
