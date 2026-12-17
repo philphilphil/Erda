@@ -28,6 +28,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<CardPriceTool>();
         services.AddSingleton<AppleReminderTools>();
         services.AddSingleton<AppleCalendarTools>();
+        services.AddSingleton<MailTools>();
 
         // The in-process reasoner. Lives in this (MAF) layer, not Core, because it builds AIAgents;
         // voice-memo, recipe import and error-watch take the Erda.Core.Services.IReasoner seam.

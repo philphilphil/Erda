@@ -12,8 +12,8 @@ namespace Erda.Agents;
 /// <summary>
 /// Builds the Erda chat agent (the orchestrator) over <see cref="ChatClientFactory"/>, i.e. the
 /// configured model on the LiteLLM endpoint. Tools = the Obsidian vault tools (read, search, conventions,
-/// edit, write, move, todo), notify + reminder tools, card prices, the optional Apple bridge tools, and
-/// hosted web search.
+/// edit, write, move, todo), notify + reminder tools, card prices, the optional Apple bridge and mailbox tools,
+/// and hosted web search.
 /// </summary>
 public static class ErdaAgent
 {
@@ -47,6 +47,11 @@ public static class ErdaAgent
             tools.AddRange(services.GetRequiredService<AppleReminderTools>().AsTools());
             tools.AddRange(services.GetRequiredService<AppleCalendarTools>().AsTools());
         }
+
+        // The mailbox (list/read/send/reply), only when Mail:Enabled. Sending to anyone but the owner only
+        // ever creates a draft the owner releases on WhatsApp; the tools cannot approve one.
+        if (services.GetRequiredService<IOptions<MailOptions>>().Value.Enabled)
+            tools.AddRange(services.GetRequiredService<MailTools>().AsTools());
 
         // The active system prompt lives in the SQLite DB (authored in the control panel). There is
         // no code-baked default: a fresh DB has no system prompt until one is saved. Read once at

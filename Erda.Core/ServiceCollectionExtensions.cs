@@ -148,6 +148,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMailDraftApprovals>(sp => sp.GetRequiredService<MailOutbox>());
         services.AddSingleton<IMailbox, MailReader>();
         services.AddHostedService<MailMaintenance>();
+        // The inbound processor (owner mail -> one fresh agent turn answered by mail; everyone else -> a
+        // tool-free summary on WhatsApp). Registered only when the mailbox is on, so a disabled mailbox
+        // never claims a row; it also re-checks the option itself.
+        if (configuration.GetValue<bool>($"{MailOptions.SectionName}:{nameof(MailOptions.Enabled)}"))
+            services.AddHostedService<MailProcessor>();
 
         // --- Inbox writer (MCP send_to_inbox: a new note in 1 Inbox/, no LLM) ---
         services.AddSingleton<InboxWriter>();

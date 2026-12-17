@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Erda.Agents.Tools;
 using Erda.Core.Services;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
@@ -35,7 +36,7 @@ public static class ToolCallActivity
         (agent, context, next, cancellationToken) =>
         {
             var name = context?.Function?.Name ?? "(tool)";
-            var args = BuildArgs(context?.Arguments);
+            var args = BuildArgs(name, context?.Arguments);
 
             var summary = args.Count == 0 ? name : $"{name}({InlineArgs(args)})";
             recorder.Record("tool_call", summary, args.Count == 0 ? null : args);
@@ -46,14 +47,24 @@ public static class ToolCallActivity
             return next(context!, cancellationToken);
         };
 
-    /// <summary>Stringify the call's arguments into a name→value map, each value bounded in size.</summary>
-    private static Dictionary<string, string> BuildArgs(IEnumerable<KeyValuePair<string, object?>>? arguments)
+    /// <summary>The placeholder recorded instead of an argument that must not reach the feed.</summary>
+    public const string Redacted = "(redacted)";
+
+    /// <summary>
+    /// Stringify the call's arguments into a name→value map, each value bounded in size. For the mail tools
+    /// only the arguments in <see cref="MailTools.LoggableArguments"/> (ids, paging) are kept; bodies,
+    /// subjects and addresses are recorded as <see cref="Redacted"/>, so mail content never enters the feed.
+    /// </summary>
+    private static Dictionary<string, string> BuildArgs(string tool, IEnumerable<KeyValuePair<string, object?>>? arguments)
     {
         var result = new Dictionary<string, string>();
         if (arguments is null)
             return result;
+        MailTools.LoggableArguments.TryGetValue(tool, out var allowed);
         foreach (var (key, value) in arguments)
-            result[key] = Truncate(Stringify(value), MaxArgChars);
+            result[key] = allowed is not null && !allowed.Contains(key)
+                ? Redacted
+                : Truncate(Stringify(value), MaxArgChars);
         return result;
     }
 
