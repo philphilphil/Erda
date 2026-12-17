@@ -25,7 +25,8 @@ public sealed record ParsedMail(
     string? References,
     DateTimeOffset? Date,
     bool AutomatedHeaders,
-    IReadOnlyList<MailAttachmentInfo> Attachments);
+    IReadOnlyList<MailAttachmentInfo> Attachments,
+    int AttachmentCount);
 
 /// <summary>
 /// MIME parsing for inbound mail, on MimeKit. Turns a raw RFC 5322 message into the fields stored on a
@@ -44,10 +45,52 @@ public static class MailParser
     public static async Task<MimeMessage> LoadAsync(Stream raw, CancellationToken ct = default) =>
         await MimeMessage.LoadAsync(raw, ct);
 
+    /// <summary>
+    /// True when the message has more than <see cref="MailLimits.MaxMimeParts"/> MIME entities (leaf parts,
+    /// multiparts and attached messages, at any depth, inside nested <c>message/rfc822</c> parts too). A
+    /// streaming pass with MimeKit's <see cref="MimeReader"/>: no tree is built, and it stops at the first
+    /// entity over the limit, so its cost is bounded whatever the input. Call it before
+    /// <see cref="LoadAsync"/>, which allocates per part. A message MimeKit cannot read at all is not "too
+    /// complex": <see cref="LoadAsync"/> reports that.
+    /// </summary>
+    public static async Task<bool> IsTooComplexAsync(Stream raw, CancellationToken ct = default)
+    {
+        var counter = new PartCounter(raw, MailLimits.MaxMimeParts);
+        try
+        {
+            await counter.ReadMessageAsync(ct);
+        }
+        catch (PartLimitReached)
+        {
+            return true;
+        }
+        catch (FormatException)
+        {
+            // not a message; the full parse decides what to store
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Parses only the header block of a raw message, for a mail too complex to parse whole: the owner
+    /// check, From, Subject and the threading ids need nothing else. The result has no body and no
+    /// attachments. Throws like <see cref="LoadAsync"/> when the headers cannot be read.
+    /// </summary>
+    public static async Task<MimeMessage> LoadHeadersOnlyAsync(Stream raw, CancellationToken ct = default)
+    {
+        var headers = await new MimeParser(raw, MimeFormat.Entity).ParseHeadersAsync(ct);
+        using var block = new MemoryStream();
+        await headers.WriteToAsync(FormatOptions.Default, block, ct);
+        block.Write("\r\n"u8);
+        block.Position = 0;
+        return await MimeMessage.LoadAsync(block, ct);
+    }
+
     /// <summary>Extracts the stored fields from a parsed message.</summary>
     public static ParsedMail Extract(MimeMessage message)
     {
         var fromAddress = SingleFromMailbox(message)?.Address;
+        var attachments = ListAttachments(message, out var attachmentCount);
 
         return new ParsedMail(
             FromHeader: FromDisplay(message),
@@ -61,7 +104,8 @@ public static class MailParser
             References: WireIds(message.References),
             Date: message.Headers.Contains(HeaderId.Date) && message.Date != DateTimeOffset.MinValue ? message.Date : null,
             AutomatedHeaders: HasAutomatedHeaders(message),
-            Attachments: ListAttachments(message));
+            Attachments: attachments,
+            AttachmentCount: attachmentCount);
     }
 
     /// <summary>
@@ -111,9 +155,10 @@ public static class MailParser
         return false;
     }
 
-    /// <summary>The attachment at <paramref name="index"/> in <see cref="MimeMessage.Attachments"/> order, or null.</summary>
+    /// <summary>The attachment at <paramref name="index"/> in <see cref="MimeMessage.Attachments"/> order, or
+    /// null; only the first <see cref="MailLimits.MaxStoredAttachments"/> are reachable, as only they are listed.</summary>
     public static MimeEntity? AttachmentAt(MimeMessage message, int index) =>
-        index < 0 ? null : message.Attachments.Skip(index).FirstOrDefault();
+        index is < 0 or >= MailLimits.MaxStoredAttachments ? null : message.Attachments.Skip(index).FirstOrDefault();
 
     /// <summary>A display name for an attachment entity (sender-controlled; sanitise before use as a file name).</summary>
     public static string AttachmentName(MimeEntity entity, int index) => entity switch
@@ -124,14 +169,16 @@ public static class MailParser
         _ => $"attachment-{index + 1}",
     };
 
-    private static IReadOnlyList<MailAttachmentInfo> ListAttachments(MimeMessage message)
+    /// <summary>The first <see cref="MailLimits.MaxStoredAttachments"/> attachments, and how many there are.</summary>
+    private static IReadOnlyList<MailAttachmentInfo> ListAttachments(MimeMessage message, out int count)
     {
         var list = new List<MailAttachmentInfo>();
-        var index = 0;
+        count = 0;
         foreach (var entity in message.Attachments)
         {
-            list.Add(new MailAttachmentInfo(index, AttachmentName(entity, index), entity.ContentType.MimeType, MeasureBytes(entity)));
-            index++;
+            if (count < MailLimits.MaxStoredAttachments)
+                list.Add(new MailAttachmentInfo(count, AttachmentName(entity, count), entity.ContentType.MimeType, MeasureBytes(entity)));
+            count++;
         }
         return list;
     }
@@ -218,6 +265,39 @@ public static class MailParser
         var v = value ?? "";
         var cut = v.IndexOfAny([';', '(']);
         return (cut >= 0 ? v[..cut] : v).Trim();
+    }
+
+    /// <summary>Thrown by <see cref="PartCounter"/> to stop reading at the first entity over the limit.</summary>
+    private sealed class PartLimitReached : Exception;
+
+    /// <summary>A <see cref="MimeReader"/> that only counts entities, and stops past <paramref name="limit"/>.</summary>
+    private sealed class PartCounter(Stream stream, int limit) : MimeReader(ParserOptions.Default, stream, MimeFormat.Entity)
+    {
+        private int _count;
+
+        private void Count()
+        {
+            if (++_count > limit)
+                throw new PartLimitReached();
+        }
+
+        protected override void OnMimePartBegin(ContentType contentType, long beginOffset, int beginLineNumber, CancellationToken cancellationToken)
+        {
+            Count();
+            base.OnMimePartBegin(contentType, beginOffset, beginLineNumber, cancellationToken);
+        }
+
+        protected override void OnMultipartBegin(ContentType contentType, long beginOffset, int beginLineNumber, CancellationToken cancellationToken)
+        {
+            Count();
+            base.OnMultipartBegin(contentType, beginOffset, beginLineNumber, cancellationToken);
+        }
+
+        protected override void OnMessagePartBegin(ContentType contentType, long beginOffset, int beginLineNumber, CancellationToken cancellationToken)
+        {
+            Count();
+            base.OnMessagePartBegin(contentType, beginOffset, beginLineNumber, cancellationToken);
+        }
     }
 
     /// <summary>Write-only stream that only counts bytes, to measure a decoded attachment without holding it.</summary>

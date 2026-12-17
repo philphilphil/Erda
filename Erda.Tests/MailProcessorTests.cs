@@ -84,7 +84,7 @@ public sealed class MailProcessorTests : IDisposable
     {
         Directory.CreateDirectory(_root);
         _store = new MailStore(_db, Options.Create(new ErdaOptions { DbPath = Path.Combine(_root, "erda.db") }),
-            MailOpts(), _clock, NullLogger<MailStore>.Instance);
+            MailOpts(), _clock, NullLogger<MailStore>.Instance, new FakeDiskSpace());
     }
 
     public void Dispose()
@@ -341,7 +341,7 @@ public sealed class MailProcessorTests : IDisposable
     }
 
     [Fact]
-    public async Task Automated_owner_mail_gets_no_turn_no_reply_and_no_notice()
+    public async Task Automated_owner_mail_gets_no_turn_no_reply_and_one_notice_an_hour()
     {
         var auto = await ReceiveFromOwner(extraHeaders: ["Auto-Submitted: auto-replied"], messageId: "<auto@example.com>");
         var bulk = await ReceiveFromOwner(extraHeaders: ["Precedence: bulk"], messageId: "<bulk@example.com>");
@@ -352,13 +352,73 @@ public sealed class MailProcessorTests : IDisposable
         Assert.Empty(_agent.RunOnceCalls);
         Assert.Empty(_outbox.Calls);
         Assert.Empty(_reasoner.Calls);
-        Assert.Empty(_whatsApp.Sent);
+        // One line for the first; the other two fall in the same hour, so a mail loop cannot flood WhatsApp.
+        var notice = Assert.Single(Notices());
+        Assert.Contains($"#{auto}", notice);
+        Assert.Contains("looks automated", notice);
         foreach (var id in new[] { auto, bulk, bounce })
         {
             var row = await Row(id);
             Assert.Equal(MailTrust.Owner, row.Trust);
             Assert.Equal(MailStatus.Skipped, row.Status);
+            Assert.Equal(MailSkipReason.AutomatedOwner, row.SkipReason);
+            Assert.Null(row.Error);
+            Assert.NotNull(row.Note);
         }
+
+        // An hour later the next one is announced again, also after a restart (counted from the DB).
+        _clock.UtcNow = _clock.UtcNow.AddMinutes(61);
+        var later = await ReceiveFromOwner(extraHeaders: ["Auto-Submitted: auto-generated"], messageId: "<auto-2@example.com>");
+        await Run(Processor());
+        Assert.Equal(2, Notices().Count);
+        Assert.Contains($"#{later}", Notices()[1]);
+    }
+
+    [Fact]
+    public async Task Owner_mail_too_complex_to_read_gets_no_turn_and_the_owner_is_told()
+    {
+        var id = await Receive(MimeBuilder.Multipart(MailLimits.MaxMimeParts), Owner);
+        Assert.True((await Row(id)).TooComplex);
+
+        await Run();
+
+        Assert.Empty(_agent.RunOnceCalls); // never a turn on an empty body
+        Assert.Empty(_outbox.Calls);
+        var notice = Assert.Single(Notices());
+        Assert.Contains($"#{id}", notice);
+        Assert.Contains("could not read its body", notice);
+        var row = await Row(id);
+        Assert.Equal(MailStatus.Skipped, row.Status);
+        Assert.Equal(MailSkipReason.TooComplex, row.SkipReason);
+        Assert.Contains("too complex", row.Note); // the intake note is kept, the processor's appended
+        Assert.Contains("no turn ran", row.Note);
+        Assert.Null(row.Error);
+    }
+
+    [Fact]
+    public async Task Third_party_mail_too_complex_to_read_is_announced_without_a_summary_call()
+    {
+        var id = await Receive(MimeBuilder.Multipart(MailLimits.MaxMimeParts, owner: false), "alex@example.net");
+
+        await Run();
+
+        Assert.Empty(_reasoner.Calls);
+        Assert.Contains("too complex to read", Assert.Single(Notices()));
+        Assert.Equal(MailStatus.Done, (await Row(id)).Status);
+    }
+
+    [Fact]
+    public async Task Startup_deletes_temp_files_a_killed_process_left_behind()
+    {
+        var archive = Path.Combine(_root, "mail-archive");
+        Directory.CreateDirectory(archive);
+        var stale = Path.Combine(archive, ".incoming_killed.tmp");
+        await File.WriteAllTextAsync(stale, "half a mail");
+        File.SetLastWriteTimeUtc(stale, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc)); // before this process started
+
+        await Run();
+
+        Assert.False(File.Exists(stale));
     }
 
     // ---------------------------------------------------------------------------
@@ -541,8 +601,16 @@ public sealed class MailProcessorTests : IDisposable
         Assert.Equal(20, _reasoner.Calls.Count);
         Assert.Equal(21, Notices().Count); // 20 summaries + one limit notice
         Assert.Contains("stored but not summarised", Notices()[^1]);
-        Assert.Equal(MailStatus.Skipped, (await Row(ids[20])).Status);
-        Assert.Equal(MailStatus.Skipped, (await Row(ids[21])).Status);
+        foreach (var skipped in new[] { await Row(ids[20]), await Row(ids[21]) })
+        {
+            Assert.Equal(MailStatus.Skipped, skipped.Status);
+            Assert.Equal(MailSkipReason.RateLimited, skipped.SkipReason);
+            Assert.Equal(MailProcessor.RateLimitedNote, skipped.Note); // a neutral note, not an error
+            Assert.Null(skipped.Error);
+        }
+        // The limit keys on the flag, not on the note's wording.
+        Assert.True((await Row(ids[20])).LimitedNoticeSent);
+        Assert.False((await Row(ids[21])).LimitedNoticeSent);
 
         // A restart within the hour: still limited, and no second limit notice.
         _clock.UtcNow += TimeSpan.FromMinutes(30);

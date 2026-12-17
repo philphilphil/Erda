@@ -38,7 +38,7 @@ public sealed class MailToolsTests : IDisposable
     {
         Directory.CreateDirectory(_root);
         _store = new MailStore(_db, Options.Create(new ErdaOptions { DbPath = Path.Combine(_root, "erda.db") }),
-            MailOpts(), _clock, NullLogger<MailStore>.Instance);
+            MailOpts(), _clock, NullLogger<MailStore>.Instance, new FakeDiskSpace());
         _outbox = new MailOutbox(_db, _client, _whatsApp, new WhatsAppEchoGuard(_clock), MailOpts(),
             Options.Create(new WhatsAppOptions { Enabled = true, OwnerNumber = OwnerNumber }), _clock, NullLogger<MailOutbox>.Instance);
     }

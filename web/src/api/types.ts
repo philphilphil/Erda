@@ -122,7 +122,10 @@ export interface MailListItemDto {
   sentAtUtc: string | null
   attachmentCount: number
   hasSummary: boolean
+  // only for failures
   error: string | null
+  // a neutral remark (too complex to read, stored only, …); not a failure
+  note: string | null
 }
 
 export interface MailListResponse {
@@ -162,7 +165,10 @@ export interface MailDetailDto {
   attachments: MailAttachmentDto[]
   hasRaw: boolean
   rawBytes: number
+  // only for failures
   error: string | null
+  // a neutral remark (too complex to read, stored only, …); not a failure
+  note: string | null
 }
 
 export type MailDraftStatus =

@@ -85,8 +85,9 @@ public sealed class WhatsAppChannelService(
         }
 
         // Mail-draft commands ("send 1234" / "discard 1234") are decided by code, never by the agent: the
-        // code must not reach the model, and a near-miss is answered here too so it does not either.
-        // Text only; after the owner and dev-prefix gates above.
+        // code must not reach the model, and a near-miss (or a short message holding a pending draft's code)
+        // is answered here too so it does not either. Text only; after the owner and dev-prefix gates above.
+        // Whatever else reaches the agent has pending codes redacted (BuildMessagesAsync).
         if (message.Kind == InboundKind.Text && mailDrafts is not null &&
             await mailDrafts.TryHandleWhatsAppAsync(message.Text, cancellationToken) is { } mailReply)
         {
@@ -338,7 +339,7 @@ public sealed class WhatsAppChannelService(
                 var text = message.Text?.Trim();
                 return string.IsNullOrEmpty(text)
                     ? null
-                    : new TurnInput([new ChatMessage(ChatRole.User, text)], null);
+                    : new TurnInput([new ChatMessage(ChatRole.User, await RedactAsync(text, cancellationToken))], null);
             }
 
             case InboundKind.Audio:
@@ -348,6 +349,8 @@ public sealed class WhatsAppChannelService(
                 var transcript = await transcriber.TranscribeAsync(message.MediaPath, cancellationToken);
                 if (string.IsNullOrWhiteSpace(transcript))
                     return null;
+                // Redacted before the agent and before the archive keeps it (the panel shows it).
+                transcript = await RedactAsync(transcript, cancellationToken);
                 // Hand the agent the transcript as the user's message. The agent can act on it
                 // (answer, or save to the vault via its tools) as asked.
                 return new TurnInput([new ChatMessage(ChatRole.User, $"[Voice note transcript]\n{transcript}")], transcript);
@@ -359,7 +362,9 @@ public sealed class WhatsAppChannelService(
                     return null;
                 var bytes = await File.ReadAllBytesAsync(message.MediaPath, cancellationToken);
                 var mime = string.IsNullOrWhiteSpace(message.MimeType) ? "image/jpeg" : message.MimeType.Split(';')[0].Trim();
-                var caption = string.IsNullOrWhiteSpace(message.Text) ? "Describe this image." : message.Text!.Trim();
+                var caption = string.IsNullOrWhiteSpace(message.Text)
+                    ? "Describe this image."
+                    : await RedactAsync(message.Text!.Trim(), cancellationToken);
                 IList<AIContent> content = [new TextContent(caption), new DataContent(bytes, mime)];
                 return new TurnInput([new ChatMessage(ChatRole.User, content)], null);
             }
@@ -368,6 +373,10 @@ public sealed class WhatsAppChannelService(
                 return null;
         }
     }
+
+    /// <summary>A pending mail draft's code never reaches the agent: see <see cref="IMailDraftApprovals.RedactCodesAsync"/>.</summary>
+    private Task<string> RedactAsync(string text, CancellationToken cancellationToken) =>
+        mailDrafts is null ? Task.FromResult(text) : mailDrafts.RedactCodesAsync(text, cancellationToken);
 
     /// <summary>Best-effort delete of downloaded media, but only inside the configured temp dir.</summary>
     private void CleanupMedia(InboundMessage message, string mediaTempDir)

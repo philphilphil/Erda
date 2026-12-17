@@ -33,6 +33,11 @@ an Obsidian vault.
   an event or even enumerate calendars, so it can read every event on that Mac. That trade is
   written down in the bridge's [threat model](macos-bridge/README.md#threat-model); the grant is
   separately deniable and the reminder half keeps working without it.
+- **Mailbox** (optional) — Erda has its own email address, via Cloudflare Email Routing and a small
+  Worker ([`mail-worker/`](mail-worker/)). Mail that is provably from me gets the full agent and an
+  answer in the thread. Anyone else's is summarised without any tools and sent to me on WhatsApp.
+  Erda can write to other people too, but only after I've seen the full draft on WhatsApp and
+  replied with its code; that check is in code, not in the prompt.
 - **Error watch** — polls a Seq log server, deduplicates errors by signature, has the model
   analyze them, and pings me on WhatsApp.
 
@@ -70,7 +75,7 @@ flowchart LR
 ```
 
 Two ways to the model: the **agent** (conversations — system prompt, session, full toolbox) and
-**`IReasoner`** (fire-and-forget one-shots: voice-memo formatting, recipe import, error analysis).
+**`IReasoner`** (fire-and-forget one-shots: voice-memo formatting, recipe import, error analysis, summaries of strangers' mail).
 
 ## Layout
 
@@ -82,6 +87,7 @@ Erda.Tests/       # xUnit
 web/              # Vue 3 + Vite control panel
 whatsapp-bridge/  # Go bridge (whatsmeow)
 obsidian-sync/    # headless Obsidian Sync sidecar
+mail-worker/      # Cloudflare Email Worker: receives mail, retries delivery to Erda (TypeScript)
 macos-bridge/     # ErdaBridge: signed macOS app exposing Apple Reminders + Calendar over the LAN (Swift)
 ```
 

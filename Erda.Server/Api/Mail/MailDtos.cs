@@ -2,7 +2,9 @@ namespace Erda.Server.Api;
 
 // Wire-contract DTOs for the panel's read-only Mailbox page. Deliberately explicit rather than the Core
 // views, so nothing new on a Core record (above all a draft's release code) can reach the panel by
-// accident. Every header-derived string is sender-controlled; the SPA renders them as plain text only.
+// accident. Every header-derived string is sender-controlled; the SPA renders them as plain text only, and
+// From, Reply-To, To, Subject and the envelope arrive with hidden and bidi characters already made visible
+// (⟨U+202E⟩, as in the WhatsApp notices). Error is set only for failures; Note is a neutral remark.
 // Enum values are the lowercase-kebab wire strings (see MailWire / MailDraftWire).
 
 /// <summary>A page of mail, newest first. <c>Enabled</c> reports <c>Mail:Enabled</c>, so the page can say the
@@ -26,7 +28,8 @@ public sealed record MailListItemDto(
     DateTime? SentAtUtc,
     int AttachmentCount,
     bool HasSummary,
-    string? Error);
+    string? Error,
+    string? Note);
 
 /// <summary>One mail with its plain-text body (an HTML-only mail was converted to text at intake; raw HTML
 /// never reaches the panel), Erda's summary for third-party mail, and its attachments as metadata.</summary>
@@ -52,7 +55,8 @@ public sealed record MailDetailDto(
     IReadOnlyList<MailAttachmentDto> Attachments,
     bool HasRaw,
     long RawBytes,
-    string? Error);
+    string? Error,
+    string? Note);
 
 /// <summary>An attachment of a received mail. <c>FileName</c> is the sanitised name the download is saved
 /// under; <c>ContentType</c> is what the sender claimed (the download is always <c>application/octet-stream</c>).</summary>

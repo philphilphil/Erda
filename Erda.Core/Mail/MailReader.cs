@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Erda.Core.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -33,7 +32,8 @@ public sealed record MailSummaryView(
     DateTime? SentAtUtc,
     int AttachmentCount,
     bool HasSummary,
-    string? Error);
+    string? Error,
+    string? Note);
 
 /// <summary>
 /// A draft as the panel and the agent may see it. There is deliberately no code property: the release code
@@ -78,14 +78,14 @@ public sealed class MailReader(IDbContextFactory<ErdaDbContext> dbFactory) : IMa
             .Select(m => new
             {
                 m.Id, m.Direction, m.Status, m.Trust, m.UnverifiedOwner, m.Automated, m.FromHeader, m.To, m.Subject,
-                m.CreatedAtUtc, m.SentAtUtc, m.AttachmentsJson, HasSummary = m.Summary != null, m.Error,
+                m.CreatedAtUtc, m.SentAtUtc, m.AttachmentCount, HasSummary = m.Summary != null, m.Error, m.Note,
             })
             .ToListAsync(ct);
 
         var items = rows.Take(limit).Select(m => new MailSummaryView(
             m.Id, m.Direction.ToWire(), m.Status.ToWire(), m.Trust.ToWire(), m.UnverifiedOwner, m.Automated,
-            m.FromHeader, m.To, m.Subject, m.CreatedAtUtc, m.SentAtUtc, CountAttachments(m.AttachmentsJson),
-            m.HasSummary, m.Error)).ToList();
+            m.FromHeader, m.To, m.Subject, m.CreatedAtUtc, m.SentAtUtc, m.AttachmentCount,
+            m.HasSummary, m.Error, m.Note)).ToList();
         return new MailPage<MailSummaryView>(items, rows.Count > limit ? items[^1].Id : null);
     }
 
@@ -123,17 +123,4 @@ public sealed class MailReader(IDbContextFactory<ErdaDbContext> dbFactory) : IMa
         d.Id, d.Status.ToWire(),
         d.Recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
         d.Subject, d.Body, d.ReplyToMailId, d.CreatedAtUtc, d.ExpiresAtUtc, d.DecidedAtUtc, d.SentMailId, d.Error);
-
-    private static int CountAttachments(string? json)
-    {
-        if (string.IsNullOrEmpty(json)) return 0;
-        try
-        {
-            return JsonSerializer.Deserialize<List<MailAttachmentInfo>>(json, MailParser.AttachmentJson)?.Count ?? 0;
-        }
-        catch (JsonException)
-        {
-            return 0;
-        }
-    }
 }

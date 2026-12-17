@@ -54,6 +54,9 @@ public sealed class ErdaDbContext(DbContextOptions<ErdaDbContext> options) : DbC
             e.Property(m => m.Direction).HasConversion(v => v.ToWire(), s => MailWire.ParseDirection(s));
             e.Property(m => m.Status).HasConversion(v => v.ToWire(), s => MailWire.ParseStatus(s));
             e.Property(m => m.Trust).HasConversion(v => v.ToWire(), s => MailWire.ParseTrust(s));
+            // Nullable: EF applies the converter to non-null values only.
+            e.Property(m => m.SkipReason).HasConversion(new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<MailSkipReason, string>(
+                v => v.ToWire(), s => MailWire.ParseSkipReason(s)));
             // Dedup on the raw bytes, enforced by the DB so two concurrent deliveries of the same mail
             // store it once. Outbound rows have no hash; SQLite's unique index allows many NULLs.
             e.HasIndex(m => m.Sha256).IsUnique();

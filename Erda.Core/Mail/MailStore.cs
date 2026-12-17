@@ -22,8 +22,43 @@ public enum MailIngestOutcome
     /// <summary>The body was empty.</summary>
     Empty,
 
-    /// <summary>The body exceeded <see cref="MailLimits.MaxMessageBytes"/>.</summary>
+    /// <summary>The body exceeded <see cref="MailLimits.MaxIntakeBytes"/>.</summary>
     TooLarge,
+
+    /// <summary>
+    /// Not stored, for now: the archive's disk has less than <see cref="MailLimits.MinFreeDiskBytes"/> free.
+    /// Answered 503, so the Worker keeps the mail and retries.
+    /// </summary>
+    LowDisk,
+
+    /// <summary>
+    /// Not stored, for now: third-party mail is over <see cref="MailLimits.ThirdPartyDailyBudgetBytes"/> in
+    /// the rolling window. Answered 503, so the Worker keeps it and retries. Owner mail is exempt.
+    /// </summary>
+    OverBudget,
+}
+
+/// <summary>Free space on the archive's volume. A seam so the disk floor is testable.</summary>
+public interface IMailDiskSpace
+{
+    /// <summary>Bytes available to this process on the volume holding <paramref name="directory"/>, or null if unknown.</summary>
+    long? AvailableBytes(string directory);
+}
+
+/// <summary><see cref="IMailDiskSpace"/> from <see cref="DriveInfo"/> (on Linux, <c>statvfs</c> of the path itself).</summary>
+public sealed class DriveMailDiskSpace : IMailDiskSpace
+{
+    public long? AvailableBytes(string directory)
+    {
+        try
+        {
+            return new DriveInfo(Path.GetFullPath(directory)).AvailableFreeSpace;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 }
 
 /// <param name="Outcome">What happened.</param>
@@ -46,10 +81,13 @@ public sealed record MailAttachmentContent(Stream Content, string FileName, stri
 public interface IMailStore
 {
     /// <summary>
-    /// Read <paramref name="raw"/> (at most <see cref="MailLimits.MaxMessageBytes"/>; a longer stream is
+    /// Read <paramref name="raw"/> (at most <see cref="MailLimits.MaxIntakeBytes"/>; a longer stream is
     /// refused even without a declared length), store it and its row, and return only once both are durable.
     /// Deduplicated on the SHA-256 of the bytes, including between concurrent calls. A message that cannot
-    /// be parsed is still stored, as third-party. <paramref name="envelopeFrom"/> empty or missing means a bounce.
+    /// be parsed is still stored, as third-party; one with more than <see cref="MailLimits.MaxMimeParts"/>
+    /// parts is stored with its headers parsed only. Refused for now (<see cref="MailIngestOutcome.LowDisk"/>,
+    /// <see cref="MailIngestOutcome.OverBudget"/>) when the disk or the third-party budget runs short.
+    /// <paramref name="envelopeFrom"/> empty or missing means a bounce.
     /// </summary>
     Task<MailIngestResult> StoreInboundAsync(Stream raw, long? declaredLength, string? envelopeFrom, string? envelopeTo, CancellationToken ct = default);
 
@@ -81,8 +119,16 @@ public interface IMailStore
     /// <summary>Open a stored mail's raw <c>.eml</c>, or null if the row or file is gone.</summary>
     Task<Stream?> OpenRawAsync(long id, CancellationToken ct = default);
 
-    /// <summary>Extract attachment <paramref name="index"/> (see <see cref="MailAttachmentInfo.Index"/>) from the raw file, or null.</summary>
+    /// <summary>Extract attachment <paramref name="index"/> (see <see cref="MailAttachmentInfo.Index"/>) from the raw file,
+    /// or null; always null for a mail too complex to parse whole.</summary>
     Task<MailAttachmentContent?> OpenAttachmentAsync(long id, int index, CancellationToken ct = default);
+
+    /// <summary>
+    /// Startup: delete <c>.incoming_*.tmp</c> files a previous process left in the archive when it died
+    /// mid-intake (a kill skips the cleanup). Only files last written before this process started, so an
+    /// intake running right now is never touched. Returns how many were deleted.
+    /// </summary>
+    int DeleteStaleTempFiles();
 }
 
 /// <inheritdoc />
@@ -91,8 +137,20 @@ public sealed class MailStore(
     IOptions<ErdaOptions> erdaOptions,
     IOptions<MailOptions> mailOptions,
     IClock clock,
-    ILogger<MailStore> logger) : IMailStore
+    ILogger<MailStore> logger,
+    IMailDiskSpace? diskSpace = null) : IMailStore
 {
+    private readonly IMailDiskSpace _disk = diskSpace ?? new DriveMailDiskSpace();
+
+    /// <summary>See <see cref="MailLimits.MinFreeDiskBytes"/>; lowered by tests.</summary>
+    public long MinFreeDiskBytes { get; init; } = MailLimits.MinFreeDiskBytes;
+
+    /// <summary>See <see cref="MailLimits.ThirdPartyDailyBudgetBytes"/>; lowered by tests.</summary>
+    public long ThirdPartyBudgetBytes { get; init; } = MailLimits.ThirdPartyDailyBudgetBytes;
+
+    /// <summary>Temp files last written before this are a dead process's (see <see cref="DeleteStaleTempFiles"/>).</summary>
+    public DateTime StaleTempBeforeUtc { get; init; } = ProcessStartUtc();
+
     /// <summary>The reason stored on rows the startup sweep fails.</summary>
     public const string InterruptedError = "interrupted: Erda restarted while this mail was being handled";
 
@@ -113,11 +171,20 @@ public sealed class MailStore(
     public async Task<MailIngestResult> StoreInboundAsync(
         Stream raw, long? declaredLength, string? envelopeFrom, string? envelopeTo, CancellationToken ct = default)
     {
-        if (declaredLength > MailLimits.MaxMessageBytes)
+        if (declaredLength > MailLimits.MaxIntakeBytes)
             return new MailIngestResult(MailIngestOutcome.TooLarge, null);
 
         var dir = ArchiveDir;
         Directory.CreateDirectory(dir);
+
+        // The archive shares its volume with the DB: never write a mail that could fill it. Checked before
+        // a byte is written; unknown free space does not block intake.
+        if (_disk.AvailableBytes(dir) is { } free && free < MinFreeDiskBytes)
+        {
+            logger.LogWarning("Inbound mail refused for now: {Free} bytes free, below the {Floor}-byte floor.", free, MinFreeDiskBytes);
+            return new MailIngestResult(MailIngestOutcome.LowDisk, null);
+        }
+
         var tempPath = Path.Combine(dir, $".incoming_{Guid.NewGuid():N}.tmp");
         string? finalPath = null;
 
@@ -136,7 +203,7 @@ public sealed class MailStore(
                 while ((read = await raw.ReadAsync(buffer, ct)) > 0)
                 {
                     total += read;
-                    if (total > MailLimits.MaxMessageBytes)
+                    if (total > MailLimits.MaxIntakeBytes)
                         return new MailIngestResult(MailIngestOutcome.TooLarge, null);
                     sha.AppendData(buffer, 0, read);
                     await file.WriteAsync(buffer.AsMemory(0, read), ct);
@@ -150,7 +217,7 @@ public sealed class MailStore(
             }
             var sha256 = Convert.ToHexStringLower(hash);
 
-            // 2. Cheap duplicate check. The unique index below is what actually guarantees it under concurrency.
+            // 2. Cheap duplicate check, before any parsing. The insert below decides it for good.
             var existing = await FindByHashAsync(sha256, ct);
             if (existing is not null)
                 return new MailIngestResult(MailIngestOutcome.Duplicate, existing);
@@ -167,7 +234,7 @@ public sealed class MailStore(
                 RawBytes = total,
                 Sha256 = sha256,
             };
-            var (reason, attachments) = await ParseIntoAsync(row, tempPath, ct);
+            var reason = await ParseIntoAsync(row, tempPath, ct);
             // A bounce (empty envelope sender) is automated whatever its headers say.
             if (row.EnvelopeFrom.Length == 0)
                 row.Automated = true;
@@ -178,44 +245,15 @@ public sealed class MailStore(
             File.Move(tempPath, finalPath);
             row.RawFileName = storedName;
 
-            try
-            {
-                await using var db = await dbFactory.CreateDbContextAsync(ct);
-                if (row.RetryKey is not null)
-                {
-                    // A key older than the window no longer counts: release it, so the unique index takes
-                    // the new row. Within the window, the earlier mail is the one we keep.
-                    var cutoff = row.CreatedAtUtc - MailRetryKey.Window;
-                    await db.Mail
-                        .Where(m => m.RetryKey == row.RetryKey && m.CreatedAtUtc <= cutoff)
-                        .ExecuteUpdateAsync(set => set.SetProperty(m => m.RetryKey, (string?)null), ct);
-                    var retryOf = await FindByRetryKeyAsync(db, row.RetryKey, ct);
-                    if (retryOf is not null)
-                    {
-                        logger.LogInformation("Inbound mail is a sender retry of mail {Id}; not stored again.", retryOf);
-                        return new MailIngestResult(MailIngestOutcome.Duplicate, retryOf); // finally drops our file
-                    }
-                }
-                db.Mail.Add(row);
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateException ex) when (IsUniqueViolation(ex))
-            {
-                // A concurrent delivery of the same bytes, or a concurrent retry of the same mail, won the
-                // insert; keep its file, drop ours.
-                TryDelete(finalPath);
-                finalPath = null;
-                await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
-                var winner = await FindByHashAsync(sha256, CancellationToken.None)
-                             ?? (row.RetryKey is null ? null : await FindByRetryKeyAsync(db, row.RetryKey, CancellationToken.None));
-                return new MailIngestResult(MailIngestOutcome.Duplicate, winner);
-            }
+            var insert = await InsertAsync(row, ct);
+            if (insert.Outcome != MailIngestOutcome.Accepted)
+                return insert; // finally drops our file
 
             logger.LogInformation(
-                "Stored inbound mail {Id}: {Bytes} bytes, trust={Trust}, check={Reason}, unverifiedOwner={Unverified}, automated={Automated}, attachments={Attachments}.",
-                row.Id, total, row.Trust.ToWire(), reason, row.UnverifiedOwner, row.Automated, attachments);
+                "Stored inbound mail {Id}: {Bytes} bytes, trust={Trust}, check={Reason}, unverifiedOwner={Unverified}, automated={Automated}, tooComplex={TooComplex}, attachments={Attachments}.",
+                row.Id, total, row.Trust.ToWire(), reason, row.UnverifiedOwner, row.Automated, row.TooComplex, row.AttachmentCount);
             finalPath = null; // committed: keep the file
-            return new MailIngestResult(MailIngestOutcome.Accepted, row.Id);
+            return insert;
         }
         finally
         {
@@ -225,15 +263,88 @@ public sealed class MailStore(
         }
     }
 
-    /// <summary>Fills the parsed fields and trust on <paramref name="row"/>; returns the owner-check reason
-    /// code and the attachment count, for the log line.</summary>
-    private async Task<(string Reason, int Attachments)> ParseIntoAsync(MailRow row, string path, CancellationToken ct)
+    /// <summary>
+    /// The dedup checks, the third-party budget and the insert, in one <c>BEGIN IMMEDIATE</c> transaction:
+    /// concurrent deliveries are serialised here, so the expected race (the same mail twice at once) is a
+    /// plain lookup, never a unique-index violation that EF would log as an error. The unique indexes stay as
+    /// the backstop.
+    /// </summary>
+    private async Task<MailIngestResult> InsertAsync(MailRow row, CancellationToken ct)
+    {
+        try
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+            var sameBytes = await db.Mail.Where(m => m.Sha256 == row.Sha256).Select(m => (long?)m.Id).FirstOrDefaultAsync(ct);
+            if (sameBytes is not null)
+                return new MailIngestResult(MailIngestOutcome.Duplicate, sameBytes);
+
+            if (row.RetryKey is not null)
+            {
+                // A key older than the window no longer counts: release it, so the new row can hold it.
+                // Within the window, the earlier mail is the one we keep.
+                var cutoff = row.CreatedAtUtc - MailRetryKey.Window;
+                await db.Mail
+                    .Where(m => m.RetryKey == row.RetryKey && m.CreatedAtUtc <= cutoff)
+                    .ExecuteUpdateAsync(set => set.SetProperty(m => m.RetryKey, (string?)null), ct);
+                var retryOf = await FindByRetryKeyAsync(db, row.RetryKey, ct);
+                if (retryOf is not null)
+                {
+                    logger.LogInformation("Inbound mail is a sender retry of mail {Id}; not stored again.", retryOf);
+                    return new MailIngestResult(MailIngestOutcome.Duplicate, retryOf);
+                }
+            }
+
+            // A stranger must not be able to fill the disk: third-party mail has a rolling byte budget.
+            // Owner mail is exempt (the disk floor still applies to it).
+            if (row.Trust != MailTrust.Owner)
+            {
+                var since = row.CreatedAtUtc - MailLimits.ThirdPartyBudgetWindow;
+                var used = await db.Mail
+                    .Where(m => m.Direction == MailDirection.Inbound && m.Trust == MailTrust.ThirdParty && m.CreatedAtUtc > since)
+                    .SumAsync(m => (long?)m.RawBytes, ct) ?? 0;
+                if (used + row.RawBytes > ThirdPartyBudgetBytes)
+                {
+                    logger.LogWarning("Inbound mail refused for now: third-party mail is over its {Budget}-byte budget ({Used} bytes stored in the window).",
+                        ThirdPartyBudgetBytes, used);
+                    return new MailIngestResult(MailIngestOutcome.OverBudget, null);
+                }
+            }
+
+            db.Mail.Add(row);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return new MailIngestResult(MailIngestOutcome.Accepted, row.Id);
+        }
+        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        {
+            // Not expected (the transaction serialises intake), but if another writer got there first,
+            // keep its row and drop ours.
+            await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
+            var winner = await FindByHashAsync(row.Sha256!, CancellationToken.None)
+                         ?? (row.RetryKey is null ? null : await FindByRetryKeyAsync(db, row.RetryKey, CancellationToken.None));
+            return new MailIngestResult(MailIngestOutcome.Duplicate, winner);
+        }
+    }
+
+    /// <summary>Fills the parsed fields, trust and intake notes on <paramref name="row"/>; returns the
+    /// owner-check reason code, for the log line.</summary>
+    private async Task<string> ParseIntoAsync(MailRow row, string path, CancellationToken ct)
     {
         MimeMessage message;
         try
         {
+            // Count first: a mail with very many parts would cost gigabytes to load whole. Its headers are
+            // all the owner check and the stored fields need.
+            await using (var counting = File.OpenRead(path))
+                row.TooComplex = await MailParser.IsTooComplexAsync(counting, ct);
             await using var stream = File.OpenRead(path);
-            message = await MailParser.LoadAsync(stream, ct);
+            message = row.TooComplex
+                ? await MailParser.LoadHeadersOnlyAsync(stream, ct)
+                : await MailParser.LoadAsync(stream, ct);
+            if (row.TooComplex)
+                AddNote(row, $"too complex: more than {MailLimits.MaxMimeParts:N0} MIME parts, so only the headers were read");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -241,14 +352,13 @@ public sealed class MailStore(
         }
         catch (Exception ex)
         {
-            row.Error = Truncate($"unparseable: {ex.GetType().Name}");
-            return ("unparseable", 0);
+            AddNote(row, $"unparseable: {ex.GetType().Name}");
+            return "unparseable";
         }
 
         // The owner check runs first and on its own, so a failure extracting display fields can never
         // leave a half-evaluated trust value behind.
         string reason;
-        var attachments = 0;
         try
         {
             var verdict = MailOwnerCheck.Evaluate(message, mailOptions.Value.OwnerAddress);
@@ -259,7 +369,7 @@ public sealed class MailStore(
         catch (Exception ex)
         {
             row.Trust = MailTrust.ThirdParty;
-            row.Error = Truncate($"owner check failed: {ex.GetType().Name}");
+            AddNote(row, $"owner check failed: {ex.GetType().Name}");
             reason = "check-error";
         }
 
@@ -271,13 +381,13 @@ public sealed class MailStore(
             row.ReplyTo = parsed.ReplyTo;
             row.To = parsed.To;
             row.Subject = parsed.Subject;
-            row.TextBody = parsed.TextBody;
+            row.TextBody = row.TooComplex ? null : parsed.TextBody;
             row.MessageId = parsed.MessageId;
             row.InReplyTo = parsed.InReplyTo;
             row.References = parsed.References;
             row.DateHeader = parsed.Date;
             row.Automated = parsed.AutomatedHeaders;
-            attachments = parsed.Attachments.Count;
+            row.AttachmentCount = row.TooComplex ? 0 : parsed.AttachmentCount;
             if (parsed.MessageId is not null)
             {
                 await using var raw = File.OpenRead(path);
@@ -287,9 +397,11 @@ public sealed class MailStore(
                     row.Trust,
                     await MailRetryKey.BodyHashAsync(raw, ct));
             }
-            row.AttachmentsJson = parsed.Attachments.Count == 0
+            row.AttachmentsJson = row.TooComplex || parsed.Attachments.Count == 0
                 ? null
                 : JsonSerializer.Serialize(parsed.Attachments, MailParser.AttachmentJson);
+            if (parsed.AttachmentCount > MailLimits.MaxStoredAttachments && !row.TooComplex)
+                AddNote(row, $"{parsed.AttachmentCount:N0} attachments; only the first {MailLimits.MaxStoredAttachments} are listed");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -299,10 +411,13 @@ public sealed class MailStore(
         {
             // Headers we could not read are treated as automated: never answer what we cannot classify.
             row.Automated = true;
-            row.Error ??= Truncate($"partly unparseable: {ex.GetType().Name}");
+            AddNote(row, $"partly unparseable: {ex.GetType().Name}");
         }
-        return (reason, attachments);
+        return reason;
     }
+
+    private static void AddNote(MailRow row, string note) =>
+        row.Note = Truncate(row.Note is null ? note : $"{row.Note}; {note}");
 
     /// <inheritdoc />
     public async Task<MailRow?> ClaimNextAsync(CancellationToken ct = default)
@@ -408,8 +523,15 @@ public sealed class MailStore(
         if (path is null || index < 0)
             return null;
 
+        if (index >= MailLimits.MaxStoredAttachments)
+            return null;
+
         try
         {
+            // The same guard as intake: never load a mail with very many parts whole.
+            await using (var counting = File.OpenRead(path))
+                if (await MailParser.IsTooComplexAsync(counting, ct))
+                    return null;
             await using var file = File.OpenRead(path);
             var message = await MailParser.LoadAsync(file, ct);
             var entity = MailParser.AttachmentAt(message, index);
@@ -439,6 +561,45 @@ public sealed class MailStore(
         {
             logger.LogWarning("Could not extract attachment {Index} of mail {Id}: {Error}.", index, id, ex.GetType().Name);
             return null;
+        }
+    }
+
+    /// <inheritdoc />
+    public int DeleteStaleTempFiles()
+    {
+        var dir = ArchiveDir;
+        if (!Directory.Exists(dir))
+            return 0;
+        var deleted = 0;
+        foreach (var path in Directory.EnumerateFiles(dir, ".incoming_*.tmp"))
+        {
+            try
+            {
+                if (File.GetLastWriteTimeUtc(path) >= StaleTempBeforeUtc)
+                    continue; // possibly an intake of this process, still running
+                File.Delete(path);
+                deleted++;
+            }
+            catch (Exception)
+            {
+                // best effort; the next start tries again
+            }
+        }
+        if (deleted > 0)
+            logger.LogInformation("Deleted {Count} temp file(s) left in the mail archive by a previous process.", deleted);
+        return deleted;
+    }
+
+    private static DateTime ProcessStartUtc()
+    {
+        try
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            return self.StartTime.ToUniversalTime();
+        }
+        catch (Exception)
+        {
+            return DateTime.MinValue; // unknown: delete nothing
         }
     }
 

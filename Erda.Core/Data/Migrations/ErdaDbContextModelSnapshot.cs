@@ -15,7 +15,7 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261217210020_AddMailbox";
+    public override string LastMigrationId => "20261217214505_AddMailbox";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -140,6 +140,9 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("INTEGER");
 
+                b.Property<int>("AttachmentCount")
+                    .HasColumnType("INTEGER");
+
                 b.Property<string>("AttachmentsJson")
                     .HasColumnType("TEXT");
 
@@ -179,7 +182,13 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("InReplyTo")
                     .HasColumnType("TEXT");
 
+                b.Property<bool>("LimitedNoticeSent")
+                    .HasColumnType("INTEGER");
+
                 b.Property<string>("MessageId")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Note")
                     .HasColumnType("TEXT");
 
                 b.Property<DateTime?>("ProcessingStartedAtUtc")
@@ -206,6 +215,9 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("Sha256")
                     .HasColumnType("TEXT");
 
+                b.Property<string>("SkipReason")
+                    .HasColumnType("TEXT");
+
                 b.Property<string>("Status")
                     .IsRequired()
                     .HasColumnType("TEXT");
@@ -221,6 +233,9 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("To")
                     .HasColumnType("TEXT");
+
+                b.Property<bool>("TooComplex")
+                    .HasColumnType("INTEGER");
 
                 b.Property<string>("Trust")
                     .IsRequired()

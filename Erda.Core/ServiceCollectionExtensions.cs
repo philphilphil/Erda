@@ -136,6 +136,7 @@ public static class ServiceCollectionExtensions
         // The intake authenticates and stores; the wake-up signal nudges whichever background processor
         // drains pending rows, which also polls, so a lost signal only delays work. Requires WhatsApp
         // enabled; enforced where POST /email/inbound is mapped.
+        services.AddSingleton<IMailDiskSpace, DriveMailDiskSpace>();
         services.AddSingleton<IMailStore, MailStore>();
         services.AddSingleton<MailWorkSignal>();
         services.AddSingleton<MailIntake>();

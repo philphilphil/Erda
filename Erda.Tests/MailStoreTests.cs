@@ -35,7 +35,10 @@ public sealed class MailStoreTests : IDisposable
         Options.Create(new ErdaOptions { DbPath = Path.Combine(_root, "erda.db") }),
         Options.Create(new MailOptions { Enabled = true, OwnerAddress = owner }),
         _clock,
-        NullLogger<MailStore>.Instance);
+        NullLogger<MailStore>.Instance,
+        _disk);
+
+    private readonly FakeDiskSpace _disk = new();
 
     private string ArchiveDir => Path.Combine(_root, "mail-archive");
 
@@ -180,12 +183,12 @@ public sealed class MailStoreTests : IDisposable
     [Fact]
     public async Task Too_large_without_a_declared_length_is_refused_after_reading_just_past_the_cap()
     {
-        var body = new UnknownLengthStream(MailLimits.MaxMessageBytes + 10 * 1024 * 1024);
+        var body = new UnknownLengthStream(MailLimits.MaxIntakeBytes + 10 * 1024 * 1024);
 
         var result = await Store().StoreInboundAsync(body, declaredLength: null, Owner, ErdaAddress);
 
         Assert.Equal(MailIngestOutcome.TooLarge, result.Outcome);
-        Assert.True(body.BytesRead <= MailLimits.MaxMessageBytes + 81920, $"read {body.BytesRead} bytes");
+        Assert.True(body.BytesRead <= MailLimits.MaxIntakeBytes + 81920, $"read {body.BytesRead} bytes");
         Assert.Empty(ArchiveFiles()); // the partial temp file is gone
         await using var db = await _db.CreateDbContextAsync();
         Assert.Equal(0, await db.Mail.CountAsync());
@@ -194,7 +197,7 @@ public sealed class MailStoreTests : IDisposable
     [Fact]
     public async Task A_declared_length_under_the_cap_is_not_trusted()
     {
-        var body = new UnknownLengthStream(MailLimits.MaxMessageBytes + 1);
+        var body = new UnknownLengthStream(MailLimits.MaxIntakeBytes + 1);
 
         var result = await Store().StoreInboundAsync(body, declaredLength: 100, Owner, ErdaAddress);
 
@@ -205,7 +208,7 @@ public sealed class MailStoreTests : IDisposable
     [Fact]
     public async Task A_declared_length_over_the_cap_is_refused_without_reading()
     {
-        var result = await Store().StoreInboundAsync(new UnreadableStream(), MailLimits.MaxMessageBytes + 1, Owner, ErdaAddress);
+        var result = await Store().StoreInboundAsync(new UnreadableStream(), MailLimits.MaxIntakeBytes + 1, Owner, ErdaAddress);
 
         Assert.Equal(MailIngestOutcome.TooLarge, result.Outcome);
     }
@@ -213,12 +216,12 @@ public sealed class MailStoreTests : IDisposable
     [Fact]
     public async Task Exactly_the_cap_is_accepted()
     {
-        var body = new UnknownLengthStream(MailLimits.MaxMessageBytes);
+        var body = new UnknownLengthStream(MailLimits.MaxIntakeBytes);
 
         var result = await Store().StoreInboundAsync(body, declaredLength: null, Owner, ErdaAddress);
 
         Assert.Equal(MailIngestOutcome.Accepted, result.Outcome);
-        Assert.Equal(MailLimits.MaxMessageBytes, (await Row(result.Id!.Value)).RawBytes);
+        Assert.Equal(MailLimits.MaxIntakeBytes, (await Row(result.Id!.Value)).RawBytes);
     }
 
     // ---------------------------------------------------------------------------

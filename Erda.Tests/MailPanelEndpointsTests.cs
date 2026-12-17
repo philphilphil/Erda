@@ -55,7 +55,7 @@ public sealed class MailPanelEndpointsTests : IAsyncDisposable
             CloudflareAccountId = "acct", SendApiToken = "token", DailySendCap = 20,
         });
         var erdaOptions = Options.Create(new ErdaOptions { DbPath = Path.Combine(_root, "erda.db") });
-        _store = new MailStore(_db, erdaOptions, mailOptions, new FakeClock(), NullLogger<MailStore>.Instance);
+        _store = new MailStore(_db, erdaOptions, mailOptions, new FakeClock(), NullLogger<MailStore>.Instance, new FakeDiskSpace());
 
         builder.Services.AddSingleton(mailOptions);
         builder.Services.AddSingleton<IMailStore>(_store);
@@ -130,6 +130,37 @@ public sealed class MailPanelEndpointsTests : IAsyncDisposable
     {
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+    }
+
+    [Fact]
+    public async Task Hidden_and_bidi_characters_in_sender_fields_are_made_visible_and_notes_are_not_errors()
+    {
+        var client = await StartAsync();
+        var raw = Text(
+            headersTop: [Cloudflare("dmarc=pass header.from=example.net")],
+            from: ["From: \"Bank \u202Emoc.elpmaxe\u202C\" <alex@example.net>"],
+            extraHeaders: ["Reply-To: kim@example.net", "Auto-Submitted: auto-generated"],
+            subject: "Invoice \u200B\u2066paid\u2069",
+            messageId: "<bidi@example.net>");
+        // An unparseable part is a note at intake, never an error.
+        var id = await StoreAsync(raw);
+        await using (var db = await _db.CreateDbContextAsync())
+            await db.Mail.Where(m => m.Id == id).ExecuteUpdateAsync(s => s.SetProperty(m => m.Note, "partly unparseable: FormatException"));
+
+        var detail = await Json(await client.GetAsync($"/api/mail/{id}"));
+        var from = detail.GetProperty("from").GetString()!;
+        Assert.DoesNotContain('\u202E', from);
+        Assert.Contains("⟨U+202E⟩", from);
+        var subject = detail.GetProperty("subject").GetString()!;
+        Assert.Equal("Invoice ⟨U+200B⟩⟨U+2066⟩paid⟨U+2069⟩", subject);
+        Assert.Equal("partly unparseable: FormatException", detail.GetProperty("note").GetString());
+        Assert.Equal(JsonValueKind.Null, detail.GetProperty("error").ValueKind);
+
+        var list = await Json(await client.GetAsync("/api/mail"));
+        var item = list.GetProperty("items").EnumerateArray().Single(m => m.GetProperty("id").GetInt64() == id);
+        Assert.Contains("⟨U+202E⟩", item.GetProperty("from").GetString());
+        Assert.Equal(subject, item.GetProperty("subject").GetString());
+        Assert.Equal("partly unparseable: FormatException", item.GetProperty("note").GetString());
     }
 
     private static void AssertForcedDownload(HttpResponseMessage response)

@@ -26,7 +26,7 @@ variables in your shell.
 | `ERDA_INBOUND_URL` |   yes    | —                       | Where inbound messages are POSTed, e.g. `http://127.0.0.1:5167/channel/whatsapp/in`. |
 | `BRIDGE_LISTEN`    |    no    | `127.0.0.1:8088`        | host:port for the outbound HTTP server. Bind localhost only.                |
 | `SHARED_SECRET`    |   yes    | —                       | Sent on inbound POSTs and required on `/send`, as header `X-Bridge-Secret`. |
-| `OWNER_JID`        |   yes    | —                       | Only messages from this sender are relayed; everything else is dropped.     |
+| `OWNER_JID`        |   yes    | —                       | Only messages from this sender are relayed; everything else is dropped. Must not be the bridge's own account: Erda's outgoing messages would then count as the owner's, so the bridge relays nothing in that case. |
 | `SESSION_DB`       |    no    | `./whatsmeow-session.db`| Path to the whatsmeow SQLite session store.                                 |
 | `MEDIA_DIR`        |    no    | `/tmp/erda-bridge`      | Directory for downloaded media (created if missing).                        |
 

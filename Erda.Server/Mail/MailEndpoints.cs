@@ -15,8 +15,10 @@ namespace Erda.Server.Mail;
 /// <c>X-Envelope-Encoding: percent</c> both are percent-encoded UTF-8. Metadata only: an odd value is
 /// stored as best it can be and never causes a 400, which the Worker would treat as permanent.</item>
 /// <item>Exactly <c>202</c> with <c>{"status":"accepted"}</c> or <c>{"status":"duplicate"}</c>, and only once the
-/// raw mail and its row are durably stored. 400 for an empty body, 413 above 25 MiB (with or without
-/// Content-Length), 503 for anything transient. The Worker retries everything that is not a 202.</item>
+/// raw mail and its row are durably stored. 400 for an empty body, 413 above 26 MiB (the stated limit is
+/// 25 MiB; the slack absorbs headers Cloudflare may add after counting, with or without Content-Length),
+/// 503 for anything transient, including a disk short of space and third-party mail over its daily budget.
+/// The Worker retries everything that is not a 202.</item>
 /// </list>
 /// Not mapped when <c>Mail:Enabled</c> is false, like <c>/upload</c>.
 /// </summary>
@@ -57,7 +59,7 @@ public static class MailEndpoints
             // Kestrel's own cap just above ours, so its limit never fires first and our bounded read decides.
             var sizeFeature = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
             if (sizeFeature is { IsReadOnly: false })
-                sizeFeature.MaxRequestBodySize = MailLimits.MaxMessageBytes + 64 * 1024;
+                sizeFeature.MaxRequestBodySize = MailLimits.MaxIntakeBytes + 64 * 1024;
 
             try
             {
@@ -74,6 +76,9 @@ public static class MailEndpoints
                     MailIngestOutcome.Accepted => Results.Json(new { status = "accepted" }, statusCode: StatusCodes.Status202Accepted),
                     MailIngestOutcome.Duplicate => Results.Json(new { status = "duplicate" }, statusCode: StatusCodes.Status202Accepted),
                     MailIngestOutcome.TooLarge => Results.Json(new { error = "message too large" }, statusCode: StatusCodes.Status413PayloadTooLarge),
+                    // Not stored for now; the Worker keeps the mail and retries for up to 7 days.
+                    MailIngestOutcome.LowDisk => Results.Json(new { error = "low disk space" }, statusCode: StatusCodes.Status503ServiceUnavailable),
+                    MailIngestOutcome.OverBudget => Results.Json(new { error = "over the daily budget for mail from others" }, statusCode: StatusCodes.Status503ServiceUnavailable),
                     _ => Results.Json(new { error = "empty body" }, statusCode: StatusCodes.Status400BadRequest),
                 };
             }

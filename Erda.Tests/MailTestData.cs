@@ -95,3 +95,10 @@ public static class MailTestData
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
+
+/// <summary>An <see cref="Erda.Core.Mail.IMailDiskSpace"/> with a settable answer; plenty of space by default.</summary>
+public sealed class FakeDiskSpace : Erda.Core.Mail.IMailDiskSpace
+{
+    public long? Available { get; set; } = 1L << 40;
+    public long? AvailableBytes(string directory) => Available;
+}

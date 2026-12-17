@@ -494,6 +494,125 @@ public sealed class MailOutboxTests
     // Wrong codes, near misses, Erda's own output
     // ---------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData("send 48 21")]
+    [InlineData("send 4821!!")]
+    [InlineData("send #4821")]
+    [InlineData("discard 12 34")]
+    [InlineData("SEND - 482")]
+    public async Task Verb_plus_only_digits_and_punctuation_gets_the_fixed_reply(string text)
+    {
+        Assert.Contains("not understood", await Outbox().TryHandleWhatsAppAsync(text));
+    }
+
+    [Fact]
+    public async Task A_short_message_with_a_pending_code_and_the_verb_is_answered_by_code_and_counts_as_no_guess()
+    {
+        var outbox = Outbox();
+        var (id, code) = await NewDraft(outbox);
+
+        for (var i = 0; i < WrongCodeLimitPlusOne; i++)
+        {
+            var reply = await outbox.TryHandleWhatsAppAsync($"please send {code}");
+            Assert.Contains($"draft #{id}", reply);
+            Assert.DoesNotContain(code, reply);
+        }
+        Assert.Contains("not passed to Erda", await outbox.TryHandleWhatsAppAsync($"ok discard {code} then"));
+
+        Assert.Empty(_client.Calls);
+        Assert.Equal(MailDraftStatus.Pending, (await Draft(id)).Status); // never treated as a wrong guess
+    }
+
+    private const int WrongCodeLimitPlusOne = MailOutbox.WrongCodeLimit + 1;
+
+    [Fact]
+    public async Task Other_text_with_a_pending_code_goes_on_with_the_code_redacted()
+    {
+        var outbox = Outbox();
+        var (_, code) = await NewDraft(outbox);
+        var instructions = _whatsApp.Sent[1].Text; // the owner pasting the instructions message back
+
+        var texts = new[]
+        {
+            $"what does {code} mean in the message you sent me earlier? I am not sure",
+            $"meeting at {code} tomorrow",
+            $"please send {code} to Alex once you have checked the attachment and the address twice",
+            instructions,
+        };
+        foreach (var text in texts)
+        {
+            Assert.Null(await outbox.TryHandleWhatsAppAsync(text));
+            var redacted = await outbox.RedactCodesAsync(text);
+            Assert.DoesNotContain(code, redacted);
+            Assert.Contains(MailOutbox.RedactedCode, redacted);
+        }
+        Assert.Empty(_client.Calls);
+    }
+
+    [Fact]
+    public async Task Redaction_leaves_other_numbers_alone()
+    {
+        var outbox = Outbox();
+        var (_, code) = await NewDraft(outbox);
+        var other = WrongCode(code);
+
+        var text = $"in 2026 we paid {other} EUR, ref {code}1 and x{code}, but {code}.";
+        var redacted = await outbox.RedactCodesAsync(text);
+
+        Assert.Equal($"in 2026 we paid {other} EUR, ref {code}1 and x{code}, but {MailOutbox.RedactedCode}.", redacted);
+        Assert.Equal(text, await Outbox(enabled: false).RedactCodesAsync(text));
+    }
+
+    [Fact]
+    public async Task Codes_in_the_year_range_are_never_issued()
+    {
+        // Every code outside 1900-2099 is taken by a draft from the last two days: nothing is left to issue.
+        await using (var db = await _db.CreateDbContextAsync())
+        {
+            var recent = _clock.UtcNow.UtcDateTime.AddHours(-47);
+            db.MailDrafts.AddRange(Enumerable.Range(0, 10_000)
+                .Where(c => c is < MailOutbox.ReservedCodesFrom or > MailOutbox.ReservedCodesTo)
+                .Select(c => SettledDraft(c.ToString("D4"), recent)));
+            await db.SaveChangesAsync();
+        }
+
+        var result = await Outbox().SendAsync(ToStranger());
+
+        Assert.Equal(OutgoingMailStatus.Refused, result.Status);
+        Assert.Contains("code", result.Message);
+    }
+
+    [Fact]
+    public async Task A_code_used_in_the_last_48_hours_is_not_issued_again()
+    {
+        // All codes but 0042 were used recently, one of them decided just now on a draft two days old.
+        await using (var db = await _db.CreateDbContextAsync())
+        {
+            var now = _clock.UtcNow.UtcDateTime;
+            db.MailDrafts.AddRange(Enumerable.Range(0, 10_000)
+                .Where(c => c != 42)
+                .Select(c => c == 7
+                    ? SettledDraft("0007", now.AddHours(-60), decided: now.AddHours(-1))
+                    : SettledDraft(c.ToString("D4"), now.AddHours(-47))));
+            await db.SaveChangesAsync();
+        }
+
+        var (_, code) = await NewDraft(Outbox());
+        Assert.Equal("0042", code);
+
+        // Two days on, the old codes are free again (outside the reserved range).
+        _clock.UtcNow = _clock.UtcNow.AddHours(49);
+        var (_, later) = await NewDraft(Outbox(), ToStranger("later"));
+        Assert.NotEqual("0042", later);
+        Assert.False(int.Parse(later) is >= MailOutbox.ReservedCodesFrom and <= MailOutbox.ReservedCodesTo);
+    }
+
+    private static MailDraftRow SettledDraft(string code, DateTime created, DateTime? decided = null) => new()
+    {
+        Status = MailDraftStatus.Discarded, Code = code, Recipients = Stranger, Subject = "s", Body = "b",
+        CreatedAtUtc = created, ExpiresAtUtc = created.AddHours(24), DecidedAtUtc = decided ?? created.AddMinutes(5),
+    };
+
     [Fact]
     public async Task A_code_matching_no_draft_gets_a_fixed_reply()
     {
@@ -542,7 +661,6 @@ public sealed class MailOutboxTests
     [InlineData("send 482")]
     [InlineData("send 48211")]
     [InlineData("send #4821")]
-    [InlineData("send 4821 please")]
     [InlineData("discard 12 34")]
     public async Task Near_misses_are_answered_by_code_and_never_reach_the_agent(string text)
     {
@@ -553,7 +671,11 @@ public sealed class MailOutboxTests
 
     [Theory]
     [InlineData("send it to Alex")]
-    [InlineData("please send 4821")]
+    [InlineData("please send 4821")] // no pending draft holds 4821 here
+    [InlineData("send 3 ideas for dinner")]
+    [InlineData("Send 2 reminders")]
+    [InlineData("discard 1 of them")]
+    [InlineData("send 4821 please")]
     [InlineData("sending 4 photos")]
     [InlineData("hello")]
     public async Task Ordinary_text_is_not_a_command(string text)

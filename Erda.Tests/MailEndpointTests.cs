@@ -4,6 +4,7 @@ using Erda.Core.Configuration;
 using Erda.Core.Data;
 using Erda.Core.Mail;
 using Erda.Core.Services;
+using Erda.Core.WhatsApp;
 using Erda.Server.Mail;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -31,6 +32,8 @@ public sealed class MailEndpointTests : IAsyncDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "erda-mailep-" + Guid.NewGuid().ToString("N"));
     private readonly IDbContextFactory<ErdaDbContext> _db = TestDb.NewFactory();
     private WebApplication? _app;
+    private readonly FakeDiskSpace _disk = new();
+    private readonly FakeWhatsAppSender _whatsApp = new();
 
     /// <summary>Wraps every request body so a test can see whether the endpoint read any of it.</summary>
     private readonly List<ReadTrackingStream> _bodies = [];
@@ -54,7 +57,7 @@ public sealed class MailEndpointTests : IAsyncDisposable
             Enabled = mailEnabled, OwnerAddress = Owner, Address = ErdaAddress, InboundSecret = Secret,
             CloudflareAccountId = "acct", SendApiToken = "token", DailySendCap = 20,
         }));
-        builder.Services.AddSingleton(Options.Create(new WhatsAppOptions { Enabled = whatsAppEnabled }));
+        builder.Services.AddSingleton(Options.Create(new WhatsAppOptions { Enabled = whatsAppEnabled, OwnerNumber = "+49 151 2345 6789" }));
         builder.Services.AddSingleton(Options.Create(new ErdaOptions { DbPath = Path.Combine(_root, "erda.db") }));
         builder.Services.AddSingleton(_db);
         builder.Services.AddSingleton<IClock>(new FakeClock());
@@ -62,6 +65,8 @@ public sealed class MailEndpointTests : IAsyncDisposable
             builder.Services.AddSingleton(store);
         else
             builder.Services.AddSingleton<IMailStore, MailStore>();
+        builder.Services.AddSingleton<IMailDiskSpace>(_disk);
+        builder.Services.AddSingleton<IWhatsAppSender>(_whatsApp);
         builder.Services.AddSingleton<MailWorkSignal>();
         builder.Services.AddSingleton<MailIntake>();
 
@@ -279,7 +284,7 @@ public sealed class MailEndpointTests : IAsyncDisposable
     public async Task Oversize_body_without_content_length_is_413()
     {
         var client = await StartAsync();
-        var content = new StreamContent(new UnknownLengthStream(MailLimits.MaxMessageBytes + 1));
+        var content = new StreamContent(new UnknownLengthStream(MailLimits.MaxIntakeBytes + 1));
         Assert.Null(content.Headers.ContentLength); // genuinely no Content-Length on the wire
 
         var response = await client.SendAsync(Post(content));
@@ -293,12 +298,42 @@ public sealed class MailEndpointTests : IAsyncDisposable
     public async Task Oversize_declared_content_length_is_413()
     {
         var client = await StartAsync();
-        var content = new ByteArrayContent(new byte[MailLimits.MaxMessageBytes + 1]);
+        var content = new ByteArrayContent(new byte[MailLimits.MaxIntakeBytes + 1]);
 
         var response = await client.SendAsync(Post(content));
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
         Assert.Equal(0, await MailCount());
+    }
+
+    [Fact]
+    public async Task A_mail_slightly_over_25_MiB_is_202_not_a_permanent_413()
+    {
+        var client = await StartAsync();
+        // Cloudflare may count its 25 MiB before adding its own headers; a 413 would make the Worker drop it.
+        var raw = Text(body: new string('a', (int)MailLimits.MaxMessageBytes + 100 * 1024));
+
+        var response = await client.SendAsync(Post(Rfc822(raw)));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(1, await MailCount());
+    }
+
+    [Fact]
+    public async Task Low_disk_is_503_json_so_the_Worker_keeps_the_mail_and_the_owner_hears_once()
+    {
+        var client = await StartAsync(whatsAppEnabled: true);
+        _disk.Available = 1024;
+
+        for (var i = 0; i < 3; i++)
+        {
+            var response = await client.SendAsync(Post(Rfc822(Text(messageId: $"<d{i}@example.com>"))));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+            Assert.Contains("low disk space", await response.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(0, await MailCount());
+        Assert.Single(_whatsApp.Sent);
     }
 
     [Fact]
@@ -342,6 +377,7 @@ public sealed class MailEndpointTests : IAsyncDisposable
         public Task<MailRow?> GetAsync(long id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Stream?> OpenRawAsync(long id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<MailAttachmentContent?> OpenAttachmentAsync(long id, int index, CancellationToken ct = default) => throw new NotSupportedException();
+        public int DeleteStaleTempFiles() => 0;
     }
 
     private sealed class ReadTrackingStream(Stream inner) : Stream

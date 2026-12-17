@@ -3,7 +3,6 @@ using Erda.Core.Configuration;
 using Erda.Core.Data;
 using Erda.Core.Services;
 using Erda.Core.WhatsApp;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -65,6 +64,13 @@ public interface IMailDraftApprovals
     /// </summary>
     Task<string?> TryHandleWhatsAppAsync(string? text, CancellationToken ct = default);
 
+    /// <summary>
+    /// <paramref name="text"/> with every standalone occurrence of a pending draft's code replaced by
+    /// <see cref="MailOutbox.RedactedCode"/>. Applied to everything from WhatsApp that reaches the agent (text,
+    /// voice transcripts, image captions), so a code never enters the model's context or history.
+    /// </summary>
+    Task<string> RedactCodesAsync(string text, CancellationToken ct = default);
+
     /// <summary>Marks pending drafts past their expiry as expired and returns them.</summary>
     Task<IReadOnlyList<ExpiredDraft>> ExpireDueAsync(CancellationToken ct = default);
 
@@ -103,6 +109,16 @@ public sealed class MailOutbox(
     public const int MaxRecipients = 10;
     public const int MaxPendingDrafts = 20;
     public const string InterruptedError = "Erda restarted during the send; it may or may not have gone out";
+
+    /// <summary>A code used by any draft created or decided within this window is not issued again, so a
+    /// repeated or redelivered <c>send 1234</c> can never release a newer draft the owner has not seen.</summary>
+    public static readonly TimeSpan CodeReuseWindow = TimeSpan.FromHours(48);
+
+    /// <summary>Codes never issued: 1900–2099 read as years, which ordinary messages are full of.</summary>
+    public const int ReservedCodesFrom = 1900, ReservedCodesTo = 2099;
+
+    /// <summary>What a pending draft's code is replaced with before a message reaches the agent.</summary>
+    public const string RedactedCode = "[draft code removed]";
 
     private readonly object _wrongGate = new();
     private readonly List<DateTimeOffset> _wrongCodes = [];
@@ -302,18 +318,25 @@ public sealed class MailOutbox(
             return Refused($"The body is too long for a draft ({body.Length:N0} characters; at most {MaxDraftBodyChars:N0}).");
 
         var now = clock.UtcNow.UtcDateTime;
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var pending = await db.MailDrafts.CountAsync(d => d.Status == MailDraftStatus.Pending && d.ExpiresAtUtc > now, ct);
-        if (pending >= MaxPendingDrafts)
-            return Refused($"There are already {pending} drafts waiting for the owner. Nothing new was drafted.");
-
-        MailDraftRow? draft = null;
-        for (var attempt = 0; attempt < 50 && draft is null; attempt++)
+        MailDraftRow draft;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
-            var candidate = new MailDraftRow
+            // One BEGIN IMMEDIATE transaction for the count, the code draw and the insert: concurrent drafts
+            // are serialised, so a code is drawn only from codes nobody holds and the unique index (the
+            // backstop) is never hit by the expected race.
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var pending = await db.MailDrafts.CountAsync(d => d.Status == MailDraftStatus.Pending && d.ExpiresAtUtc > now, ct);
+            if (pending >= MaxPendingDrafts)
+                return Refused($"There are already {pending} drafts waiting for the owner. Nothing new was drafted.");
+
+            var code = await DrawCodeAsync(db, now, ct);
+            if (code is null)
+                return Refused("Could not allocate a draft code. Nothing was drafted.");
+
+            draft = new MailDraftRow
             {
                 Status = MailDraftStatus.Pending,
-                Code = RandomNumberGenerator.GetInt32(0, 10_000).ToString("D4"),
+                Code = code,
                 Recipients = string.Join(", ", recipients),
                 Subject = subject,
                 Body = body,
@@ -323,19 +346,10 @@ public sealed class MailOutbox(
                 CreatedAtUtc = now,
                 ExpiresAtUtc = now + DraftLifetime,
             };
-            db.MailDrafts.Add(candidate);
-            try
-            {
-                await db.SaveChangesAsync(ct);
-                draft = candidate;
-            }
-            catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteErrorCode: 19 })
-            {
-                db.Entry(candidate).State = EntityState.Detached; // code already pending: draw another
-            }
+            db.MailDrafts.Add(draft);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
-        if (draft is null)
-            return Refused("Could not allocate a draft code. Nothing was drafted.");
 
         // Show the full draft, then the code in a separate message the body cannot imitate. If the owner
         // cannot see it, it can never be approved knowingly: cancel it.
@@ -359,6 +373,31 @@ public sealed class MailOutbox(
             DraftId: draft.Id);
     }
 
+    /// <summary>
+    /// A uniformly random code (cryptographic RNG) among those free: not pending, not used by a draft created
+    /// or decided within <see cref="CodeReuseWindow"/>, and outside the reserved year range. Null when none is
+    /// left, which takes thousands of drafts in two days.
+    /// </summary>
+    private static async Task<string?> DrawCodeAsync(ErdaDbContext db, DateTime now, CancellationToken ct)
+    {
+        var since = now - CodeReuseWindow;
+        var used = (await db.MailDrafts
+                .Where(d => d.Status == MailDraftStatus.Pending || d.CreatedAtUtc > since || d.DecidedAtUtc > since)
+                .Select(d => d.Code)
+                .ToListAsync(ct))
+            .ToHashSet();
+        var free = new List<string>(10_000);
+        for (var c = 0; c < 10_000; c++)
+        {
+            if (c is >= ReservedCodesFrom and <= ReservedCodesTo)
+                continue;
+            var code = c.ToString("D4");
+            if (!used.Contains(code))
+                free.Add(code);
+        }
+        return free.Count == 0 ? null : free[RandomNumberGenerator.GetInt32(free.Count)];
+    }
+
     // ---------------------------------------------------------------------------------------------
     // IMailDraftApprovals
     // ---------------------------------------------------------------------------------------------
@@ -369,9 +408,23 @@ public sealed class MailOutbox(
         if (!mailOptions.Value.Enabled)
             return null;
         if (!MailDraftCommand.TryParse(text, out var command))
-            return MailDraftCommand.LooksLikeCommand(text)
-                ? "That looks like a draft command, but it was not understood. Reply exactly  send 1234  or  discard 1234  with the draft's 4-digit code. Nothing was sent."
-                : null;
+        {
+            if (MailDraftCommand.LooksLikeCommand(text))
+                return NotUnderstood;
+
+            // A short message with the verb and a pending draft's code that is not the exact command (say
+            // "please send 4821"): answered here, never passed on, so the code stays out of the model.
+            // Longer text with a pending code goes on to the agent with the code redacted (RedactCodesAsync).
+            if (MailDraftCommand.IsShortWithVerb(text))
+            {
+                var holder = await PendingDraftWithCodeInAsync(text, ct);
+                if (holder is not null)
+                    return $"This message holds the code of draft #{holder}, but it is not the exact command, so nothing was done " +
+                           "and it was not passed to Erda. Reply with only the command from the instructions message: send, a space, " +
+                           "and the 4 digits (or discard and the 4 digits).";
+            }
+            return null;
+        }
 
         var now = clock.UtcNow.UtcDateTime;
 
@@ -392,7 +445,7 @@ public sealed class MailOutbox(
         if (draft is null)
         {
             // A real code of a draft that is already settled: say what happened to it. Not a wrong guess.
-            var recentSince = now - DraftLifetime * 2;
+            var recentSince = now - CodeReuseWindow;
             var settled = await db.MailDrafts.AsNoTracking()
                 .Where(d => d.Code == command.Code && d.CreatedAtUtc > recentSince)
                 .OrderByDescending(d => d.Id)
@@ -460,6 +513,44 @@ public sealed class MailOutbox(
                 .SetProperty(d => d.Error, draftStatus == MailDraftStatus.Sent ? null : Truncate(send.Result.Detail)), CancellationToken.None);
         logger.LogInformation("Mail draft {Id} released by the owner: {Outcome}.", draft.Id, draftStatus.ToWire());
         return reply;
+    }
+
+    private const string NotUnderstood =
+        "That looks like a draft command, but it was not understood. Reply exactly  send 1234  or  discard 1234  with the " +
+        "draft's 4-digit code. Nothing was sent.";
+
+    /// <summary>The id of a pending draft whose code appears in <paramref name="text"/> as a standalone token, or null.</summary>
+    private async Task<long?> PendingDraftWithCodeInAsync(string? text, CancellationToken ct)
+    {
+        var tokens = MailDraftCommand.CodeTokens(text);
+        if (tokens.Count == 0)
+            return null;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.MailDrafts
+            .Where(d => d.Status == MailDraftStatus.Pending && tokens.Contains(d.Code))
+            .OrderBy(d => d.Id)
+            .Select(d => (long?)d.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<string> RedactCodesAsync(string text, CancellationToken ct = default)
+    {
+        if (!mailOptions.Value.Enabled || string.IsNullOrEmpty(text))
+            return text;
+        var tokens = MailDraftCommand.CodeTokens(text);
+        if (tokens.Count == 0)
+            return text;
+        List<string> pending;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            pending = await db.MailDrafts
+                .Where(d => d.Status == MailDraftStatus.Pending && tokens.Contains(d.Code))
+                .Select(d => d.Code)
+                .ToListAsync(ct);
+        if (pending.Count == 0)
+            return text;
+        logger.LogInformation("Redacted {Count} pending draft code(s) from a message before it reached the agent.", pending.Count);
+        return MailDraftCommand.Redact(text, pending.ToHashSet(), RedactedCode);
     }
 
     /// <summary>

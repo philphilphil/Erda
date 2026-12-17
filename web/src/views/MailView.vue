@@ -542,6 +542,10 @@ const showThirdPartySummary = computed(
                   <dt>Error</dt>
                   <dd class="mb-err-text">{{ detail.error }}</dd>
                 </template>
+                <template v-if="detail.note">
+                  <dt>Note</dt>
+                  <dd class="mb-note-text">{{ detail.note }}</dd>
+                </template>
               </dl>
 
               <section v-if="showThirdPartySummary" class="mb-summary" aria-label="Erda's summary">
@@ -890,6 +894,21 @@ const showThirdPartySummary = computed(
 }
 .mb-err-text {
   color: var(--red);
+}
+.mb-note-text {
+  color: var(--text-muted);
+}
+/* Sender-controlled text is isolated, so a right-to-left override (shown as ⟨U+202E⟩ by the API anyway)
+   can never reorder anything around it. Multi-line text takes its direction from each paragraph. */
+.mb-who,
+.mb-subject,
+.mb-title,
+.mb-meta dd,
+.mb-att-name {
+  unicode-bidi: isolate;
+}
+.mb-body {
+  unicode-bidi: plaintext;
 }
 .mb-section-label {
   display: flex;

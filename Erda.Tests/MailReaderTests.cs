@@ -16,6 +16,7 @@ public class MailReaderTests
             for (var i = 0; i < 5; i++)
             {
                 ctx.Mail.Add(new MailRow { Direction = MailDirection.Inbound, Status = MailStatus.Pending, CreatedAtUtc = DateTime.UtcNow, Sha256 = $"h{i}", Subject = $"in {i}",
+                    AttachmentCount = i == 0 ? 1 : 0,
                     AttachmentsJson = i == 0 ? """[{"index":0,"fileName":"a","contentType":"x/y","bytes":1}]""" : null });
                 ctx.Mail.Add(new MailRow { Direction = MailDirection.Outbound, Status = MailStatus.Sent, CreatedAtUtc = DateTime.UtcNow, Subject = $"out {i}" });
             }

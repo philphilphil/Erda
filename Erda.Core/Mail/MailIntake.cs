@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using Erda.Core.Configuration;
+using Erda.Core.Services;
+using Erda.Core.WhatsApp;
 using Microsoft.Extensions.Options;
 
 namespace Erda.Core.Mail;
@@ -8,13 +10,24 @@ namespace Erda.Core.Mail;
 /// <summary>
 /// The host-agnostic half of <c>POST /email/inbound</c>: authenticates the Worker's bearer secret and hands
 /// the raw message to <see cref="IMailStore"/>, then wakes the processor. HTTP concerns (status codes,
-/// request-size limits, headers) stay in the endpoint, like <c>UploadIntake</c>.
+/// request-size limits, headers) stay in the endpoint, like <c>UploadIntake</c>. When the store refuses mail
+/// for now (low disk, third-party budget), the owner hears about it on WhatsApp, at most once per
+/// <see cref="NoticeInterval"/> per reason, so a Worker retrying every few minutes cannot flood the chat.
 /// </summary>
 public sealed class MailIntake(
     IOptions<MailOptions> options,
     IMailStore store,
-    MailWorkSignal signal)
+    MailWorkSignal signal,
+    IWhatsAppSender whatsApp,
+    IOptions<WhatsAppOptions> whatsAppOptions,
+    IClock clock)
 {
+    /// <summary>The least time between two notices for the same refusal reason.</summary>
+    public static readonly TimeSpan NoticeInterval = TimeSpan.FromDays(1);
+
+    private readonly Lock _noticeGate = new();
+    private readonly Dictionary<MailIngestOutcome, DateTimeOffset> _lastNotice = [];
+
     /// <summary>
     /// Constant-time check of an <c>Authorization: Bearer &lt;secret&gt;</c> header against
     /// <see cref="MailOptions.InboundSecret"/>. False when the secret is unset (defence in depth: the route is
@@ -51,7 +64,30 @@ public sealed class MailIntake(
             body, declaredLength, DecodeEnvelope(envelopeFrom, percent), DecodeEnvelope(envelopeTo, percent), ct);
         if (result.Outcome == MailIngestOutcome.Accepted)
             signal.Notify();
+        else if (result.Outcome is MailIngestOutcome.LowDisk or MailIngestOutcome.OverBudget)
+            await NotifyOwnerOnceAsync(result.Outcome);
         return result;
+    }
+
+    private async Task NotifyOwnerOnceAsync(MailIngestOutcome outcome)
+    {
+        var now = clock.UtcNow;
+        lock (_noticeGate)
+        {
+            if (_lastNotice.TryGetValue(outcome, out var last) && now - last < NoticeInterval)
+                return;
+            _lastNotice[outcome] = now;
+        }
+        var jid = WhatsAppJid.FromNumber(whatsAppOptions.Value.OwnerNumber);
+        if (jid.Length == 0)
+            return;
+        var text = outcome == MailIngestOutcome.LowDisk
+            ? $"⚠️ Erda's disk has less than {MailLimits.MinFreeDiskBytes / (1024 * 1024 * 1024)} GB free, so incoming mail is not " +
+              "being stored. Cloudflare keeps it and retries for up to 7 days; free some space. (At most one such notice a day.)"
+            : $"⏸️ More than {MailLimits.ThirdPartyDailyBudgetBytes / (1024 * 1024)} MB of mail from other people arrived within 24 hours. " +
+              "Further mail from others is held by Cloudflare and retried for up to 7 days; your own mail still comes through. " +
+              "(At most one such notice a day.)";
+        await whatsApp.SendAsync(jid, text, CancellationToken.None);
     }
 
     /// <summary>

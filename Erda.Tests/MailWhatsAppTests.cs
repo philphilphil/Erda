@@ -31,6 +31,7 @@ public class MailWhatsAppTests
             Texts.Add(text);
             return Task.FromResult(MailDraftCommand.TryParse(text, out _) ? "handled by code" : null);
         }
+        public Task<string> RedactCodesAsync(string text, CancellationToken ct = default) => Task.FromResult(text.Replace("4821", "[draft code removed]"));
         public Task<IReadOnlyList<ExpiredDraft>> ExpireDueAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ExpiredDraft>>([]);
         public Task<MailSendSweep> SweepInterruptedSendsAsync(CancellationToken ct = default) => Task.FromResult(new MailSendSweep(0, 0));
     }
@@ -120,6 +121,75 @@ public class MailWhatsAppTests
         await sender.SendAsync(OwnerJid, "send 4821");
 
         Assert.True(guard.WasSentByErda("4821"));
+    }
+
+    private (WhatsAppChannelService Channel, FakeAgentResponder Agent, FakeTranscriber Transcriber, FakeVoiceMemoArchive Archive,
+        MailOutbox Outbox, FakeMailSendClient Client, FakeWhatsAppSender Sender) RealOutboxChannel()
+    {
+        var db = TestDb.NewFactory();
+        var clock = new FakeClock();
+        var sender = new FakeWhatsAppSender();
+        var client = new FakeMailSendClient();
+        var outbox = new MailOutbox(db, client, sender, new WhatsAppEchoGuard(clock),
+            Options.Create(new MailOptions { Enabled = true, Address = ErdaAddress, OwnerAddress = Owner, DailySendCap = 10 }),
+            Options.Create(new WhatsAppOptions { Enabled = true, OwnerNumber = OwnerNumber }),
+            clock, NullLogger<MailOutbox>.Instance);
+        var agent = new FakeAgentResponder();
+        var transcriber = new FakeTranscriber();
+        var archive = new FakeVoiceMemoArchive();
+        var channel = new WhatsAppChannelService(
+            Options.Create(new WhatsAppOptions { Enabled = true, OwnerNumber = OwnerNumber, MediaTempDir = Path.GetTempPath(), DevPrefix = "@dev" }),
+            agent, transcriber, new FakeMemoProcessor(), sender, archive,
+            new FakeHostEnvironment { EnvironmentName = "Production" },
+            new CurrentTimeContext(clock, Options.Create(new ReminderOptions())),
+            NullLogger<WhatsAppChannelService>.Instance, outbox);
+        return (channel, agent, transcriber, archive, outbox, client, sender);
+    }
+
+    private static string AllAgentText(FakeAgentResponder agent) =>
+        string.Join("\n", agent.Calls.SelectMany(c => c).Select(m => string.Join(" ", m.Contents.OfType<Microsoft.Extensions.AI.TextContent>().Select(t => t.Text))));
+
+    [Fact]
+    public async Task A_pending_code_never_reaches_the_agent_in_text_voice_or_captions()
+    {
+        var (channel, agent, transcriber, archive, outbox, client, sender) = RealOutboxChannel();
+        await outbox.SendAsync(new OutgoingMail(["alex@example.net"], "s", "b"));
+        var code = MailDraftCommand.CodeTokens(sender.Sent[^1].Text).Single(t => int.Parse(t) is < MailOutbox.ReservedCodesFrom or > MailOutbox.ReservedCodesTo);
+
+        await channel.ProcessAsync(Text($"what is {code} about? the message you sent me earlier did not make it clear to me"));
+
+        var audio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ogg");
+        await File.WriteAllBytesAsync(audio, [1, 2, 3]);
+        transcriber.Transcript = $"please send {code} now";
+        await channel.ProcessAsync(new InboundMessage { From = OwnerJid, Chat = OwnerJid, Type = "audio", Ptt = true, MediaPath = audio, MimeType = "audio/ogg" });
+
+        var image = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jpg");
+        await File.WriteAllBytesAsync(image, [0xFF, 0xD8, 0xFF]);
+        await channel.ProcessAsync(new InboundMessage { From = OwnerJid, Chat = OwnerJid, Type = "image", MediaPath = image, MimeType = "image/jpeg", Text = $"send {code}" });
+
+        Assert.Equal(3, agent.Calls.Count);
+        var seen = AllAgentText(agent);
+        Assert.DoesNotContain(code, seen);
+        Assert.Equal(3, seen.Split(MailOutbox.RedactedCode).Length - 1);
+        // The voice archive (shown on the panel) keeps the redacted transcript too.
+        Assert.DoesNotContain(code, archive.Completed.Single().Transcript);
+        Assert.Empty(client.Calls); // and nothing was approved along the way
+    }
+
+    [Fact]
+    public async Task A_short_text_with_a_pending_code_is_answered_by_code_not_the_agent()
+    {
+        var (channel, agent, _, _, outbox, client, sender) = RealOutboxChannel();
+        await outbox.SendAsync(new OutgoingMail(["alex@example.net"], "s", "b"));
+        var code = MailDraftCommand.CodeTokens(sender.Sent[^1].Text).Single(t => int.Parse(t) is < MailOutbox.ReservedCodesFrom or > MailOutbox.ReservedCodesTo);
+
+        await channel.ProcessAsync(Text($"pls send {code}"));
+        await channel.ProcessAsync(Text("send 3 ideas for dinner"));
+
+        Assert.Contains("not the exact command", sender.Sent[^2].Text);
+        var call = Assert.Single(agent.Calls); // only the dinner question went to the agent
+        Assert.Contains("send 3 ideas for dinner", AllAgentText(agent));
+        Assert.Empty(client.Calls);
     }
 
     /// <summary>

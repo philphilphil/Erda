@@ -51,8 +51,8 @@ public static class MailPanelEndpoints
         var page = await mailbox.ListMailAsync(new MailListQuery(dir, before, limit ?? DefaultPageSize), ct);
         var items = page.Items.Select(m => new MailListItemDto(
             m.Id, m.Direction, m.Status, m.Direction == MailDirection.Inbound.ToWire() ? m.Trust : null,
-            m.UnverifiedOwner, m.Automated, m.From, m.To, m.Subject, m.CreatedAtUtc, m.SentAtUtc,
-            m.AttachmentCount, m.HasSummary, m.Error)).ToList();
+            m.UnverifiedOwner, m.Automated, Shown(m.From), Shown(m.To), Shown(m.Subject), m.CreatedAtUtc, m.SentAtUtc,
+            m.AttachmentCount, m.HasSummary, m.Error, m.Note)).ToList();
         return Results.Ok(new MailListResponse(options.Value.Enabled, items, page.NextBeforeId));
     }
 
@@ -65,10 +65,10 @@ public static class MailPanelEndpoints
         var inbound = m.Direction == MailDirection.Inbound;
         return Results.Ok(new MailDetailDto(
             m.Id, m.Direction.ToWire(), m.Status.ToWire(), inbound ? m.Trust.ToWire() : null,
-            m.UnverifiedOwner, m.Automated, m.FromHeader, m.ReplyTo, m.To, m.Subject,
-            m.EnvelopeFrom, m.EnvelopeTo, m.DateHeader, m.CreatedAtUtc, m.CompletedAtUtc, m.SentAtUtc,
+            m.UnverifiedOwner, m.Automated, Shown(m.FromHeader), Shown(m.ReplyTo), Shown(m.To), Shown(m.Subject),
+            Shown(m.EnvelopeFrom), Shown(m.EnvelopeTo), m.DateHeader, m.CreatedAtUtc, m.CompletedAtUtc, m.SentAtUtc,
             m.TextBody, inbound ? m.Summary : null, Attachments(m.Id, m.AttachmentsJson),
-            inbound && !string.IsNullOrEmpty(m.RawFileName), m.RawBytes, m.Error));
+            inbound && !string.IsNullOrEmpty(m.RawFileName), m.RawBytes, m.Error, m.Note));
     }
 
     private static async Task<IResult> DownloadRaw(long id, HttpResponse response, IMailStore store, CancellationToken ct)
@@ -117,6 +117,13 @@ public static class MailPanelEndpoints
     private static MailDraftDto ToDto(MailDraftView d) => new(
         d.Id, d.Status, d.Recipients, d.Subject, d.Body, d.ReplyToMailId, d.CreatedAtUtc, d.ExpiresAtUtc,
         d.DecidedAtUtc, d.SentMailId, d.Error);
+
+    /// <summary>
+    /// A header value as the panel shows it: hidden and reordering characters (bidi overrides, zero-width,
+    /// controls) become visible <c>⟨U+XXXX⟩</c> tokens, exactly as in the WhatsApp notices, so a From cannot
+    /// read as another address here either.
+    /// </summary>
+    private static string? Shown(string? value) => value is null ? null : MailDraftMessage.Visible(value);
 
     private static string AttachmentFallbackName(long id, int index) => $"mail-{id}-attachment-{index + 1}";
 

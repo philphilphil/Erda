@@ -48,15 +48,16 @@ public static class MailPrompts
           .Append("it yourself with send_email, reply_email or message_me.");
 
         var attachments = MailText.Attachments(row);
-        if (attachments.Count > 0)
+        if (row.AttachmentCount > 0)
         {
-            sb.Append("\nThe mail has ").Append(attachments.Count).Append(attachments.Count == 1 ? " attachment" : " attachments")
+            sb.Append("\nThe mail has ").Append(row.AttachmentCount).Append(row.AttachmentCount == 1 ? " attachment" : " attachments")
               .Append(". You cannot read their content; if the request depends on it, say so.");
             foreach (var a in attachments.Take(MaxAttachmentsListed))
                 sb.Append("\n- ").Append(MailText.OneLine(a.FileName, MaxAttachmentNameChars))
                   .Append(" (").Append(MailText.OneLine(a.ContentType, 80)).Append(", ").Append(MailText.Size(a.Bytes)).Append(')');
-            if (attachments.Count > MaxAttachmentsListed)
-                sb.Append("\n- … and ").Append(attachments.Count - MaxAttachmentsListed).Append(" more");
+            var listed = Math.Min(attachments.Count, MaxAttachmentsListed);
+            if (row.AttachmentCount > listed)
+                sb.Append("\n- … and ").Append(row.AttachmentCount - listed).Append(" more");
         }
         return sb.ToString();
     }
@@ -156,7 +157,7 @@ public static class MailPrompts
               .Append("It was handled as someone else's mail.\n");
         sb.Append("From: ").Append(MailText.Untrusted(row.FromHeader, MaxSenderChars)).Append('\n');
         sb.Append("Subject: ").Append(MailText.Untrusted(row.Subject, MaxSubjectChars)).Append('\n');
-        var attachments = MailText.Attachments(row).Count;
+        var attachments = row.AttachmentCount;
         if (attachments > 0)
             sb.Append("Attachments: ").Append(attachments).Append('\n');
 
@@ -204,6 +205,16 @@ public static class MailPrompts
             sb.Append("\n\nThe answer Erda wrote:\n\n").Append(MailText.Cap(reply.Trim(), 4_000));
         return sb.ToString();
     }
+
+    /// <summary>The one-line notice for automated owner mail that was stored but not run.</summary>
+    public static string AutomatedOwnerNotice(MailRow row, TimeSpan window) =>
+        $"📥 Your mail #{row.Id} (\"{MailText.OneLine(row.Subject, 80)}\") looks automated, so it was stored but not run. " +
+        $"(At most one such notice every {window.TotalMinutes:0} minutes.)";
+
+    /// <summary>The notice for owner mail too complex to read: no turn ran.</summary>
+    public static string TooComplexOwnerNotice(MailRow row) =>
+        $"⚠️ Your mail #{row.Id} (\"{MailText.OneLine(row.Subject, 80)}\") has more than {MailLimits.MaxMimeParts:N0} MIME parts, " +
+        "so Erda could not read its body. It was stored but not run; send it again in a simpler form.";
 
     /// <summary>The notice when handling a mail threw unexpectedly.</summary>
     public static string HandlingFailedNotice(long id, string errorType) =>

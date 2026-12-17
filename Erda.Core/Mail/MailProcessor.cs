@@ -15,8 +15,13 @@ public enum MailRoute
     /// <summary>Verified owner mail, not automated: one fresh full agent turn, answered by mail.</summary>
     OwnerTurn,
 
-    /// <summary>Verified owner mail that is automated: stored and skipped, no turn and no reply.</summary>
+    /// <summary>Verified owner mail that is automated: stored and skipped, no turn and no reply; a one-line
+    /// notice at most once per <see cref="MailProcessor.OwnerSkipNoticeWindow"/>.</summary>
     SkipAutomatedOwner,
+
+    /// <summary>Verified owner mail too complex to read (see <see cref="MailLimits.MaxMimeParts"/>): no turn on an
+    /// empty body; the owner is told instead.</summary>
+    SkipTooComplexOwner,
 
     /// <summary>A bounce (empty envelope sender) not from the owner: a short notice only.</summary>
     Bounce,
@@ -39,8 +44,10 @@ public enum MailRoute
 /// summary goes to the owner straight through <see cref="IWhatsAppSender"/>. At most
 /// <see cref="MaxNoticesPerWindow"/> such notices per rolling <see cref="NoticeWindow"/>, counted from the
 /// DB so the limit survives restarts; beyond it mail is stored only, with one notice per window.</item>
-/// <item>Automated mail never gets a turn or a reply: owner automated mail is skipped, bounces get a short
-/// notice, other automated mail (receipts, notifications) the normal summary.</item>
+/// <item>Automated mail never gets a turn or a reply: owner automated mail is skipped with a one-line notice
+/// (at most one per <see cref="OwnerSkipNoticeWindow"/>, so a mail loop cannot flood WhatsApp), bounces get a
+/// short notice, other automated mail (receipts, notifications) the normal summary.</item>
+/// <item>Owner mail too complex to read gets no turn (it would run on an empty body); the owner is told.</item>
 /// </list>
 /// Logs and activity entries carry ids, routes and outcomes only, never mail content.
 /// </summary>
@@ -74,11 +81,11 @@ public sealed class MailProcessor(
     /// <summary>Third-party notices (summaries and bounce notices) per <see cref="NoticeWindow"/>.</summary>
     public const int MaxNoticesPerWindow = 20;
 
-    /// <summary>The <see cref="MailRow.Error"/> note on a mail stored only because of the limit.</summary>
-    public const string RateLimitedNote = "skipped: more than 20 mails from others in an hour";
+    /// <summary>The rolling window of the automated-owner-mail notice: at most one per window.</summary>
+    public static readonly TimeSpan OwnerSkipNoticeWindow = TimeSpan.FromHours(1);
 
-    /// <summary>The same, on the one mail whose arrival triggered the owner's notice for the window.</summary>
-    public const string RateLimitedNotifiedNote = "skipped: more than 20 mails from others in an hour; owner notified";
+    /// <summary>The <see cref="MailRow.Note"/> on a mail stored only because of the limit. Display only.</summary>
+    public const string RateLimitedNote = "stored only: more than 20 mails from others in an hour";
 
     /// <summary>Shortened by tests.</summary>
     public TimeSpan TurnTimeout { get; init; } = DefaultTurnTimeout;
@@ -92,7 +99,9 @@ public sealed class MailProcessor(
     public static MailRoute Route(MailRow row)
     {
         if (row.Direction == MailDirection.Inbound && row.Trust == MailTrust.Owner)
-            return row.Automated ? MailRoute.SkipAutomatedOwner : MailRoute.OwnerTurn;
+            return row.Automated ? MailRoute.SkipAutomatedOwner
+                : row.TooComplex ? MailRoute.SkipTooComplexOwner
+                : MailRoute.OwnerTurn;
         return row.EnvelopeFrom.Length == 0 ? MailRoute.Bounce : MailRoute.ThirdPartySummary;
     }
 
@@ -129,6 +138,7 @@ public sealed class MailProcessor(
         {
             try
             {
+                store.DeleteStaleTempFiles();
                 var interrupted = await store.SweepInterruptedAsync(ct);
                 if (interrupted.Count > 0)
                 {
@@ -194,8 +204,13 @@ public sealed class MailProcessor(
                     await HandleOwnerAsync(row, ct);
                     break;
                 case MailRoute.SkipAutomatedOwner:
-                    await store.CompleteAsync(row.Id, MailStatus.Skipped, ct: CancellationToken.None);
-                    recorder.Record("mail", $"Mail #{row.Id}: automated mail from the owner stored, not answered", new { row.Id });
+                    await SkipAutomatedOwnerAsync(row, ct);
+                    break;
+                case MailRoute.SkipTooComplexOwner:
+                    await FinishAsync(row.Id, MailStatus.Skipped, null, note: "your mail was too complex to read, so no turn ran",
+                        skip: MailSkipReason.TooComplex);
+                    recorder.Record("mail", $"Mail #{row.Id}: owner mail too complex to read, not run", new { row.Id });
+                    await NotifyOwnerAsync(MailPrompts.TooComplexOwnerNotice(row), CancellationToken.None);
                     break;
                 case MailRoute.Bounce:
                 case MailRoute.ThirdPartySummary:
@@ -291,6 +306,27 @@ public sealed class MailProcessor(
         }
     }
 
+    /// <summary>
+    /// Automated owner mail gets no turn and no reply, but the owner should not wonder where it went: a
+    /// one-line notice, at most one per <see cref="OwnerSkipNoticeWindow"/>, counted from the DB so a mail
+    /// loop cannot flood WhatsApp, also across restarts.
+    /// </summary>
+    private async Task SkipAutomatedOwnerAsync(MailRow row, CancellationToken ct)
+    {
+        var since = clock.UtcNow.UtcDateTime - OwnerSkipNoticeWindow;
+        bool noticeSentRecently;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            noticeSentRecently = await db.Mail.AnyAsync(m =>
+                m.Direction == MailDirection.Inbound && m.SkipReason == MailSkipReason.AutomatedOwner
+                && m.LimitedNoticeSent && m.CompletedAtUtc > since, ct);
+
+        await FinishAsync(row.Id, MailStatus.Skipped, null, note: "automated mail from you: stored, not run",
+            skip: MailSkipReason.AutomatedOwner, limitedNoticeSent: !noticeSentRecently);
+        recorder.Record("mail", $"Mail #{row.Id}: automated mail from the owner stored, not answered", new { row.Id });
+        if (!noticeSentRecently)
+            await NotifyOwnerAsync(MailPrompts.AutomatedOwnerNotice(row, OwnerSkipNoticeWindow), CancellationToken.None);
+    }
+
     private async Task OwnerFailedAsync(MailRow row, string error, string what, string? reply)
     {
         logger.LogWarning("Mail {Id}: owner turn not answered ({Reason}).", row.Id, error);
@@ -317,7 +353,9 @@ public sealed class MailProcessor(
         else
         {
             string? reason = null;
-            if (!MailPrompts.HasText(row))
+            if (row.TooComplex)
+                reason = $"the mail is too complex to read (more than {MailLimits.MaxMimeParts:N0} MIME parts)";
+            else if (!MailPrompts.HasText(row))
                 reason = "the mail has no readable text";
             else
                 (summary, reason) = await SummarizeAsync(row, ct);
@@ -334,7 +372,7 @@ public sealed class MailProcessor(
         else
         {
             // Keep the summary for read_email and the panel even though the owner was not told.
-            await FinishAsync(row.Id, MailStatus.Failed, summary, "the WhatsApp notice could not be delivered");
+            await FinishAsync(row.Id, MailStatus.Failed, summary, error: "the WhatsApp notice could not be delivered");
             recorder.Record("mail", $"Mail #{row.Id}: the WhatsApp notice could not be delivered", new { row.Id });
         }
     }
@@ -385,11 +423,12 @@ public sealed class MailProcessor(
             if (announced < MaxNoticesPerWindow)
                 return false;
             alreadyNotified = await db.Mail.AnyAsync(m =>
-                m.Direction == MailDirection.Inbound && m.Status == MailStatus.Skipped
-                && m.Error == RateLimitedNotifiedNote && m.CompletedAtUtc > since, ct);
+                m.Direction == MailDirection.Inbound && m.SkipReason == MailSkipReason.RateLimited
+                && m.LimitedNoticeSent && m.CompletedAtUtc > since, ct);
         }
 
-        await FinishAsync(row.Id, MailStatus.Skipped, null, alreadyNotified ? RateLimitedNote : RateLimitedNotifiedNote);
+        await FinishAsync(row.Id, MailStatus.Skipped, null, note: RateLimitedNote,
+            skip: MailSkipReason.RateLimited, limitedNoticeSent: !alreadyNotified);
         logger.LogInformation("Mail {Id}: stored only, the notice limit is reached.", row.Id);
         recorder.Record("mail", $"Mail #{row.Id}: stored only (more than {MaxNoticesPerWindow} mails from others in an hour)", new { row.Id });
         if (!alreadyNotified)
@@ -402,11 +441,12 @@ public sealed class MailProcessor(
     // ---------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Finishes a claimed row with a status, an optional summary and a note in <see cref="MailRow.Error"/>,
-    /// for the two cases <see cref="IMailStore"/> has no method for: a rate-limited skip that must be
-    /// recognisable later, and a failed notice whose summary is still worth keeping.
+    /// Finishes a claimed row for the cases <see cref="IMailStore"/> has no method for: a skip with its
+    /// reason and a neutral note (appended to any intake note, never replacing it), and a failed notice whose
+    /// summary is still worth keeping (<paramref name="error"/>, for failures only).
     /// </summary>
-    private async Task FinishAsync(long id, MailStatus status, string? summary, string note)
+    private async Task FinishAsync(long id, MailStatus status, string? summary, string? note = null, string? error = null,
+        MailSkipReason? skip = null, bool limitedNoticeSent = false)
     {
         try
         {
@@ -417,7 +457,10 @@ public sealed class MailProcessor(
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(m => m.Status, status)
                     .SetProperty(m => m.Summary, summary)
-                    .SetProperty(m => m.Error, note)
+                    .SetProperty(m => m.Note, m => note == null ? m.Note : m.Note == null ? note : m.Note + "; " + note)
+                    .SetProperty(m => m.Error, error)
+                    .SetProperty(m => m.SkipReason, skip)
+                    .SetProperty(m => m.LimitedNoticeSent, limitedNoticeSent)
                     .SetProperty(m => m.CompletedAtUtc, now));
         }
         catch (Exception ex)
