@@ -15,7 +15,7 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261126094344_SeedVoiceMemoPrompt";
+    public override string LastMigrationId => "20261217210020_AddMailbox";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -73,6 +73,175 @@ partial class ErdaDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.ToTable("ErrorWatchState");
+            });
+
+        modelBuilder.Entity("Erda.Core.Data.MailDraftRow", b =>
+            {
+                b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Body")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Code")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("DecidedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Error")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("ExpiresAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("InReplyTo")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Recipients")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("References")
+                    .HasColumnType("TEXT");
+
+                b.Property<long?>("ReplyToMailId")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long?>("SentMailId")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Code")
+                    .IsUnique()
+                    .HasFilter("\"Status\" = 'pending'");
+
+                b.ToTable("MailDrafts");
+            });
+
+        modelBuilder.Entity("Erda.Core.Data.MailRow", b =>
+            {
+                b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("AttachmentsJson")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Automated")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime?>("CompletedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTimeOffset?>("DateHeader")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Direction")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("EnvelopeFrom")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("EnvelopeTo")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Error")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("FromAddress")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("FromHeader")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("InReplyTo")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("MessageId")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("ProcessingStartedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("RawBytes")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("RawFileName")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("References")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ReplyTo")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("RetryKey")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("SentAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Sha256")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Subject")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Summary")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("TextBody")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("To")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Trust")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("UnverifiedOwner")
+                    .HasColumnType("INTEGER");
+
+                b.HasKey("Id");
+
+                b.HasIndex("RetryKey")
+                    .IsUnique();
+
+                b.HasIndex("Sha256")
+                    .IsUnique();
+
+                b.HasIndex("Direction", "CreatedAtUtc");
+
+                b.HasIndex("Direction", "Status", "Id");
+
+                b.ToTable("Mail");
             });
 
         modelBuilder.Entity("Erda.Core.Data.PromptVersion", b =>

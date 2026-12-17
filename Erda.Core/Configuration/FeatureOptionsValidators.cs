@@ -1,3 +1,4 @@
+using Erda.Core.Mail;
 using Microsoft.Extensions.Options;
 
 namespace Erda.Core.Configuration;
@@ -117,5 +118,32 @@ public sealed class ReminderOptionsValidator : IValidateOptions<ReminderOptions>
             checks.Add((nameof(o.PreScriptMaxOutputChars), RequiredWhenEnabled.Pos(o.PreScriptMaxOutputChars)));
         }
         return RequiredWhenEnabled.Check(ReminderOptions.SectionName, checks.ToArray());
+    }
+}
+
+/// <summary>Requires every mailbox setting whenever the mailbox is enabled. Both addresses must be single
+/// plain ASCII addresses (see <see cref="Erda.Core.MailAddresses.IsPlain"/>): the owner address is the
+/// key to the full tool set, so a value with a display name, a second address or a non-ASCII lookalike
+/// letter must stop the app rather than quietly never match. Erda's own address may not be the owner's,
+/// or Erda would treat its own sent mail as the owner's. The cross-feature requirement that WhatsApp also
+/// be enabled is enforced where the route is mapped, like Upload.</summary>
+public sealed class MailOptionsValidator : IValidateOptions<MailOptions>
+{
+    public ValidateOptionsResult Validate(string? name, MailOptions o)
+    {
+        if (!o.Enabled) return ValidateOptionsResult.Success;
+        var result = RequiredWhenEnabled.Check(MailOptions.SectionName,
+            (nameof(o.Address), MailAddresses.IsPlain(o.Address)),
+            (nameof(o.OwnerAddress), MailAddresses.IsPlain(o.OwnerAddress)),
+            (nameof(o.InboundSecret), RequiredWhenEnabled.Str(o.InboundSecret)),
+            (nameof(o.CloudflareAccountId), RequiredWhenEnabled.Str(o.CloudflareAccountId)),
+            (nameof(o.SendApiToken), RequiredWhenEnabled.Str(o.SendApiToken)),
+            (nameof(o.DailySendCap), RequiredWhenEnabled.Pos(o.DailySendCap)));
+        if (result.Failed) return result;
+
+        return MailAddresses.SameAddress(o.Address, o.OwnerAddress)
+            ? ValidateOptionsResult.Fail(
+                $"{MailOptions.SectionName}__{nameof(o.Address)} and {MailOptions.SectionName}__{nameof(o.OwnerAddress)} must differ: Erda's own address cannot be the owner's.")
+            : ValidateOptionsResult.Success;
     }
 }

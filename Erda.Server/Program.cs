@@ -5,6 +5,7 @@ using Erda.Core.Data;
 using Erda.Core.Services;
 using Erda.Server.Api;
 using Erda.Server.Hosting;
+using Erda.Server.Mail;
 using Erda.Server.Mcp;
 using Erda.Server.Upload;
 using Erda.Server.WhatsApp;
@@ -159,6 +160,9 @@ app.MapWhatsAppChannel();
 
 // HTTP audio upload (iOS Shortcut → same voice-memo pipeline; only mapped when Upload:Enabled).
 app.MapUploadEndpoint();
+
+// Inbound mail from the Cloudflare Email Routing Worker (only mapped when Mail:Enabled; bearer secret).
+app.MapMailInbound();
 
 // Remote MCP endpoint for the Claude connector (only mapped when Mcp:Enabled; Access JWT required).
 app.MapMcpEndpoint();

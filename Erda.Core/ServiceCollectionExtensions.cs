@@ -1,5 +1,6 @@
 using Erda.Core.Configuration;
 using Erda.Core.Data;
+using Erda.Core.Mail;
 using Erda.Core.Scheduling;
 using Erda.Core.Services;
 using Erda.Core.Services.Seq;
@@ -58,6 +59,11 @@ public static class ServiceCollectionExtensions
             .Bind(configuration.GetSection(McpOptions.SectionName))
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<McpOptions>, McpOptionsValidator>();
+
+        services.AddOptions<MailOptions>()
+            .Bind(configuration.GetSection(MailOptions.SectionName))
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<MailOptions>, MailOptionsValidator>();
 
         services.AddOptions<ErrorWatchOptions>()
             .Bind(configuration.GetSection(ErrorWatchOptions.SectionName))
@@ -123,6 +129,14 @@ public static class ServiceCollectionExtensions
         // worker handles it exactly like a shared Apple Voice Memo. Requires WhatsApp enabled (the
         // reply goes back over the bridge); enforced where POST /upload is mapped.
         services.AddSingleton<UploadIntake>();
+
+        // --- Mailbox (POST /email/inbound -> mail-archive/ + Mail rows; the DB is the work queue) ---
+        // The intake authenticates and stores; the wake-up signal nudges whichever background processor
+        // drains pending rows, which also polls, so a lost signal only delays work. Requires WhatsApp
+        // enabled; enforced where POST /email/inbound is mapped.
+        services.AddSingleton<IMailStore, MailStore>();
+        services.AddSingleton<MailWorkSignal>();
+        services.AddSingleton<MailIntake>();
 
         // --- Inbox writer (MCP send_to_inbox: a new note in 1 Inbox/, no LLM) ---
         services.AddSingleton<InboxWriter>();
