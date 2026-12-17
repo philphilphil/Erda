@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Erda.Core.Abstractions;
 using Erda.Core.Configuration;
 using Erda.Core.Data;
+using Erda.Core.Mail;
 using Erda.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
@@ -33,7 +34,8 @@ public sealed class WhatsAppChannelService(
     IVoiceMemoArchive voiceArchive,
     IHostEnvironment hostEnvironment,
     CurrentTimeContext timeContext,
-    ILogger<WhatsAppChannelService> logger)
+    ILogger<WhatsAppChannelService> logger,
+    IMailDraftApprovals? mailDrafts = null)
 {
     // Drop any message the bridge replays from before this process started.
     private readonly long _startedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -80,6 +82,16 @@ public sealed class WhatsAppChannelService(
                 logger.LogDebug("Prod instance: ignoring '{Prefix}'-targeted message; a dev instance will take it.", prefix);
                 return;
             }
+        }
+
+        // Mail-draft commands ("send 1234" / "discard 1234") are decided by code, never by the agent: the
+        // code must not reach the model, and a near-miss is answered here too so it does not either.
+        // Text only; after the owner and dev-prefix gates above.
+        if (message.Kind == InboundKind.Text && mailDrafts is not null &&
+            await mailDrafts.TryHandleWhatsAppAsync(message.Text, cancellationToken) is { } mailReply)
+        {
+            await sender.SendAsync(replyTarget, mailReply, cancellationToken);
+            return;
         }
 
         if (IsClearCommand(message))

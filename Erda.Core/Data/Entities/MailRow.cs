@@ -12,7 +12,7 @@ public enum MailDirection
 
 /// <summary>
 /// Where a mail is in its lifecycle. Inbound rows go <c>pending → processing → done|skipped|failed</c>;
-/// outbound rows go <c>sending → sent|failed</c>.
+/// outbound rows go <c>sending → sent|failed|unknown</c>.
 /// </summary>
 public enum MailStatus
 {
@@ -40,6 +40,12 @@ public enum MailStatus
 
     /// <summary>Outbound: Cloudflare reported the recipient delivered or queued.</summary>
     Sent,
+
+    /// <summary>
+    /// Outbound: the send may or may not have gone out (a timeout, a dropped connection, a 5xx, a partial
+    /// result, or a restart mid-send). Never retried automatically; the owner is told.
+    /// </summary>
+    Unknown,
 }
 
 /// <summary>Whether an inbound mail passed the owner check (see <c>MailOwnerCheck</c>).</summary>
@@ -80,6 +86,7 @@ public static class MailWire
         MailStatus.Skipped => "skipped",
         MailStatus.Sending => "sending",
         MailStatus.Sent => "sent",
+        MailStatus.Unknown => "unknown",
         _ => "failed",
     };
 
@@ -91,6 +98,7 @@ public static class MailWire
         "skipped" => MailStatus.Skipped,
         "sending" => MailStatus.Sending,
         "sent" => MailStatus.Sent,
+        "unknown" => MailStatus.Unknown,
         _ => MailStatus.Failed,
     };
 

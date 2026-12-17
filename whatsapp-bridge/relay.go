@@ -90,22 +90,10 @@ func (r *relay) handleMessage(evt *events.Message) {
 		"isGroup", info.IsGroup,
 		"type", info.Type)
 
-	// 1. Drop group/broadcast messages.
-	if info.IsGroup {
-		slog.Info("ignoring group message", "chat", info.Chat.String())
-		return
-	}
-
-	// 1b. Drop anything not from the owner. Accept a match on either the resolved
-	// phone number OR the raw sender user part, so OWNER_JID works whether it is
-	// set to a phone number or a LID.
-	owner := r.cfg.ownerUser()
-	if senderPN.User != owner && info.Sender.ToNonAD().User != owner {
-		slog.Info("ignoring non-owner message",
-			"senderUser", info.Sender.ToNonAD().User,
-			"senderPN", senderPN.User,
-			"ownerUser", owner,
-			"senderJID", info.Sender.String())
+	// 1. Only the owner's own messages, never Erda's (see relayDecision).
+	if ok, reason := relayDecision(info.MessageSource, senderPN, r.cfg.ownerUser(), r.selfUser()); !ok {
+		slog.Info("not relaying message", "reason", reason, "id", info.ID,
+			"senderUser", info.Sender.ToNonAD().User, "senderPN", senderPN.User)
 		return
 	}
 
@@ -159,6 +147,46 @@ func (r *relay) handleMessage(evt *events.Message) {
 
 	slog.Info("inbound message", "type", payload.Type, "from", payload.From, "id", payload.MessageID)
 	r.forward(payload)
+}
+
+// relayDecision is the gate in front of Erda: it reports whether a message may be relayed, and why
+// not. Pure, so the rules are pinned by tests.
+//
+//   - Group and broadcast messages are dropped.
+//   - Messages sent by the bridge's own account (IsFromMe, from this device or any other device of the
+//     same account) are dropped. Erda's own outgoing messages must never come back as the owner's: a
+//     model reply that read "send 1234" would otherwise approve a mail draft on the owner's behalf, and
+//     an echoed reply would start a loop.
+//   - If the owner IS the bridge's own account (the bridge linked to the owner's phone instead of
+//     Erda's number), everything is dropped: in that setup the owner's messages and Erda's are
+//     indistinguishable, so no message can be trusted as the owner's.
+//   - Otherwise the sender must be the owner, matched on the resolved phone number or the raw user
+//     part, so OWNER_JID works whether it is set to a phone number or a LID.
+func relayDecision(src types.MessageSource, senderPN types.JID, ownerUser, selfUser string) (bool, string) {
+	if src.IsGroup {
+		return false, "group"
+	}
+	if src.IsFromMe {
+		return false, "sent by the bridge's own account"
+	}
+	if ownerUser == "" {
+		return false, "no owner configured"
+	}
+	if selfUser != "" && selfUser == ownerUser {
+		return false, "OWNER_JID is the bridge's own account; link the bridge to Erda's own number"
+	}
+	if senderPN.User != ownerUser && src.Sender.ToNonAD().User != ownerUser {
+		return false, "not the owner"
+	}
+	return true, ""
+}
+
+// selfUser is the bare user part of the account this bridge is logged in as ("" before pairing).
+func (r *relay) selfUser() string {
+	if r.client == nil || r.client.Store == nil || r.client.Store.ID == nil {
+		return ""
+	}
+	return r.client.Store.ID.ToNonAD().User
 }
 
 // resolvePN maps a possibly-LID JID to the user's phone-number JID. It prefers

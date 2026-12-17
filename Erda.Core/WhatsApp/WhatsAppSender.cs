@@ -26,7 +26,8 @@ public sealed class WhatsAppSender(
     HttpClient http,
     IOptions<WhatsAppOptions> options,
     IHostEnvironment hostEnvironment,
-    ILogger<WhatsAppSender> logger) : IWhatsAppSender
+    ILogger<WhatsAppSender> logger,
+    WhatsAppEchoGuard? echoGuard = null) : IWhatsAppSender
 {
     // A Development instance can run alongside Production on the same WhatsApp account (see the
     // DevPrefix inbound routing in WhatsAppChannelService). Tag every outbound message from a dev
@@ -41,6 +42,10 @@ public sealed class WhatsAppSender(
             logger.LogWarning("WhatsApp bridge URL is not configured; cannot send message.");
             return false;
         }
+
+        // Remember any mail-draft command Erda itself writes, before it leaves, so it can never come
+        // back as the owner's approval (see WhatsAppEchoGuard).
+        echoGuard?.RecordOutgoing(text);
 
         if (hostEnvironment.IsDevelopment())
             text = DevOutboundPrefix + text;

@@ -26,6 +26,9 @@ public enum MailDraftStatus
 
     /// <summary>The send was attempted and failed. <see cref="MailDraftRow.Error"/> says why.</summary>
     Failed,
+
+    /// <summary>The send may or may not have gone out (see <see cref="MailStatus.Unknown"/>). Never resent.</summary>
+    Unknown,
 }
 
 /// <summary>The DB/wire spelling of <see cref="MailDraftStatus"/>: lowercase kebab. Unknown values parse to
@@ -40,6 +43,7 @@ public static class MailDraftWire
         MailDraftStatus.Discarded => "discarded",
         MailDraftStatus.Expired => "expired",
         MailDraftStatus.Cancelled => "cancelled",
+        MailDraftStatus.Unknown => "unknown",
         _ => "failed",
     };
 
@@ -51,6 +55,7 @@ public static class MailDraftWire
         "discarded" => MailDraftStatus.Discarded,
         "expired" => MailDraftStatus.Expired,
         "cancelled" => MailDraftStatus.Cancelled,
+        "unknown" => MailDraftStatus.Unknown,
         _ => MailDraftStatus.Failed,
     };
 }

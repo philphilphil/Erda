@@ -110,6 +110,8 @@ public static class ServiceCollectionExtensions
         // --- WhatsApp channel ---
         // A whatsmeow "bridge" sidecar holds the WhatsApp socket; Erda POSTs replies to its /send and
         // drains an inbound queue. The owner whitelist + all model work stay here; the bridge relays.
+        // Remembers draft commands Erda itself sends, so they can never come back as the owner's approval.
+        services.AddSingleton<WhatsAppEchoGuard>();
         services.AddHttpClient<IWhatsAppSender, WhatsAppSender>();
         services.AddSingleton<WhatsAppInboundQueue>();
         services.AddSingleton<WhatsAppChannelService>();
@@ -137,6 +139,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMailStore, MailStore>();
         services.AddSingleton<MailWorkSignal>();
         services.AddSingleton<MailIntake>();
+        // Sending: MailOutbox is the only holder of the Cloudflare client. Tools get IMailOutbox (send or
+        // draft, never approve); WhatsAppChannelService gets IMailDraftApprovals for "send 1234"; the panel
+        // and tools read through IMailbox, which never exposes a draft code.
+        services.AddHttpClient<IMailSendClient, CloudflareMailClient>(c => c.Timeout = CloudflareMailClient.Timeout);
+        services.AddSingleton<MailOutbox>();
+        services.AddSingleton<IMailOutbox>(sp => sp.GetRequiredService<MailOutbox>());
+        services.AddSingleton<IMailDraftApprovals>(sp => sp.GetRequiredService<MailOutbox>());
+        services.AddSingleton<IMailbox, MailReader>();
+        services.AddHostedService<MailMaintenance>();
 
         // --- Inbox writer (MCP send_to_inbox: a new note in 1 Inbox/, no LLM) ---
         services.AddSingleton<InboxWriter>();
